@@ -161,10 +161,7 @@ pub fn scan_chunk_manifest(meeting_dir: &Path) -> Result<Vec<AudioChunkManifestE
         let entry = entry.map_err(|err| format!("failed to read dir entry: {err}"))?;
         let path = entry.path();
         if path.is_dir()
-            || !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            || !is_chunk_audio_file(&path)
             || path.file_stem().and_then(|stem| stem.to_str()) == Some("mixdown")
         {
             continue;
@@ -264,10 +261,7 @@ pub fn scan_mixdown_chunk_manifest(
         let entry = entry.map_err(|err| format!("failed to read dir entry: {err}"))?;
         let path = entry.path();
         if path.is_dir()
-            || !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            || !is_chunk_audio_file(&path)
             || path.file_stem().and_then(|stem| stem.to_str()) == Some("mixdown")
         {
             continue;
@@ -431,8 +425,15 @@ pub fn prepare_manifest_asr_inputs(
 
         let needs_trim = overlap_ms > 0;
         let needs_resample = resample_to_16k && entry.sample_rate != 16_000;
-        if needs_trim || needs_resample {
-            let (_, mut pcm) = read_wav_pcm(input_path)?;
+        // The ASR endpoint takes WAV files, so Opus chunks are always
+        // rewritten (and later removed with the other ASR intermediates).
+        let needs_decode = is_opus_chunk_path(input_path);
+        if needs_trim || needs_resample || needs_decode {
+            let (_, mut pcm) = if needs_decode {
+                read_opus_pcm(input_path)?
+            } else {
+                read_wav_pcm(input_path)?
+            };
             let mut effective_start_ms = entry.start_ms;
             if needs_trim {
                 let samples_to_skip = overlap_ms.saturating_mul(entry.sample_rate as u64) / 1_000;
@@ -462,7 +463,7 @@ pub fn prepare_manifest_asr_inputs(
                     sample_rate = entry.sample_rate,
                     "resampling skipped: unsupported sample rate (expected 48000)"
                 );
-                if !needs_trim {
+                if !needs_trim && !needs_decode {
                     *speaker_end_ms = (*speaker_end_ms).max(chunk_end_ms);
                     prepared.push(input);
                     continue;
@@ -508,7 +509,64 @@ pub fn manifest_meeting_start_ms(chunks: &[AudioChunkManifestEntry]) -> u64 {
         .unwrap_or(0)
 }
 
+/// True for stored chunk files: WAV, or Ogg/Opus when `RECORDING_CODEC=opus`.
+fn is_chunk_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("opus"))
+}
+
+/// True when the chunk at `path` is stored as Ogg/Opus rather than WAV.
+pub fn is_opus_chunk_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
+}
+
+/// Manifest metadata for an Ogg/Opus chunk, derived from packet headers only.
+fn load_opus_chunk_metadata(path: &Path) -> Result<AudioChunkManifestEntry, String> {
+    let file_size_bytes = path
+        .metadata()
+        .map_err(|err| format!("failed to stat {}: {err}", path.display()))?
+        .len();
+    if file_size_bytes > MAX_LOADED_WAV_FILE_BYTES {
+        return Err(format!(
+            "Opus file too large in {}: {file_size_bytes} bytes (max {MAX_LOADED_WAV_FILE_BYTES})",
+            path.display()
+        ));
+    }
+    let data = fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    let samples = crate::audio::opus_chunk::probe_opus_chunk_samples(&data)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let pcm_data_size_bytes = samples.saturating_mul(2);
+    if pcm_data_size_bytes == 0 || pcm_data_size_bytes > MAX_WAV_CHUNK_PCM_BYTES as u64 {
+        return Err(format!(
+            "unsupported Opus chunk length in {}",
+            path.display()
+        ));
+    }
+    let sample_rate = crate::audio::opus_chunk::OPUS_SAMPLE_RATE;
+    let duration_ms = samples.saturating_mul(1_000) / u64::from(sample_rate);
+    let parsed = parse_chunk_filename(path)?;
+    let start_ms = parsed
+        .start_ms
+        .unwrap_or_else(|| fallback_start_ms(path, duration_ms));
+    Ok(AudioChunkManifestEntry {
+        speaker_id: parsed.user_id,
+        sequence: parsed.sequence,
+        start_ms,
+        duration_ms,
+        sample_rate,
+        file_size_bytes,
+        pcm_data_size_bytes,
+        path: path.to_path_buf(),
+    })
+}
+
 fn load_chunk_metadata(path: &Path) -> Result<AudioChunkManifestEntry, String> {
+    if is_opus_chunk_path(path) {
+        return load_opus_chunk_metadata(path);
+    }
     let metadata = path
         .metadata()
         .map_err(|err| format!("failed to stat {}: {err}", path.display()))?;
@@ -628,7 +686,7 @@ fn parse_chunk_filename(path: &Path) -> Result<ParsedFilename, String> {
 }
 
 /// Decodes a stored Ogg/Opus chunk to the same mono PCM a WAV chunk yields.
-fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
+pub fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
     let file_size = path
         .metadata()
         .map_err(|err| format!("failed to stat {}: {err}", path.display()))?
@@ -1452,6 +1510,54 @@ mod manifest_tests {
         assert!(root.join("speakers/a.wav").exists());
         assert!(root.join("u_0.wav").exists());
         assert_eq!(remove_asr_intermediates(&root).unwrap(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn write_opus_fixture(root: &Path, name: &str, frames: usize) {
+        use crate::audio::opus_chunk::{OPUS_SILENCE_FRAME, build_opus_chunk};
+        let frames = vec![Some(OPUS_SILENCE_FRAME.to_vec()); frames];
+        fs::write(root.join(name), build_opus_chunk(&frames, 2).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn manifest_scans_opus_chunks_from_headers() {
+        let root =
+            std::env::temp_dir().join(format!("opus_manifest_{}_{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        write_opus_fixture(&root, "alice_1_2000.opus", 50);
+        let manifest = scan_chunk_manifest(&root).unwrap();
+        assert_eq!(manifest.len(), 1);
+        assert_eq!(manifest[0].speaker_id, "alice");
+        assert_eq!(manifest[0].start_ms, 2000);
+        assert_eq!(manifest[0].duration_ms, 1000);
+        assert_eq!(manifest[0].sample_rate, 48_000);
+        assert_eq!(manifest[0].pcm_data_size_bytes, 50 * 960 * 2);
+        let mixdown = scan_mixdown_chunk_manifest(&root).unwrap();
+        assert_eq!(mixdown.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_asr_inputs_decode_opus_to_wav_even_without_resampling() {
+        let root =
+            std::env::temp_dir().join(format!("opus_asr_{}_{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        write_opus_fixture(&root, "alice_1_0.opus", 25);
+        let manifest = scan_chunk_manifest(&root).unwrap();
+        for resample in [false, true] {
+            let inputs = prepare_manifest_asr_inputs(&manifest, &[], resample).unwrap();
+            assert_eq!(inputs.len(), 1);
+            assert!(
+                inputs[0].audio_path.ends_with(".asr.wav"),
+                "{}",
+                inputs[0].audio_path
+            );
+            let (rate, pcm) = read_wav_pcm(Path::new(&inputs[0].audio_path)).unwrap();
+            assert_eq!(rate, if resample { 16_000 } else { 48_000 });
+            assert!(!pcm.is_empty());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }
