@@ -1585,6 +1585,14 @@ fn app_config_rejects_short_session_secret_and_encryption_key() {
             "{key} shorter than 32 chars must be rejected"
         );
     }
+
+    // 12 characters but 36 UTF-8 bytes: length is counted in characters.
+    let mut values = base_env();
+    values.insert(
+        "WEB_SESSION_SECRET".to_owned(),
+        "日本語日本語日本語日本語".to_owned(),
+    );
+    assert!(AppConfig::from_map(&values).is_err());
 }
 
 #[test]

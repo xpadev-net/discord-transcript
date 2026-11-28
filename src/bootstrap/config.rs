@@ -682,7 +682,9 @@ fn validate_min_secret_len(
     value: Option<String>,
 ) -> Result<Option<String>, ConfigError> {
     match value {
-        Some(secret) if !secret.trim().is_empty() && secret.trim().len() < MIN_SECRET_LEN => {
+        Some(secret)
+            if !secret.trim().is_empty() && secret.trim().chars().count() < MIN_SECRET_LEN =>
+        {
             Err(ConfigError::InvalidEnv {
                 key,
                 value: format!("must be at least {MIN_SECRET_LEN} characters"),
