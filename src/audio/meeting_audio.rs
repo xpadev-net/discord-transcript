@@ -710,6 +710,12 @@ pub fn asr_wav_path_for_chunk(path: &Path) -> Result<PathBuf, String> {
     let wav = build_wav_bytes_raw(&pcm, rate, 1, 16)
         .map_err(|err| format!("failed to encode live ASR chunk: {err}"))?;
     fs::create_dir_all(&dir).map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+    crate::infrastructure::storage_fs::ensure_free_disk_space(
+        &dir,
+        wav.len() as u64,
+        crate::infrastructure::storage_fs::min_free_disk_bytes(),
+    )
+    .map_err(|err| err.to_string())?;
     let tmp = output.with_extension("wav.tmp");
     fs::write(&tmp, wav).map_err(|err| format!("failed to write {}: {err}", tmp.display()))?;
     fs::rename(&tmp, &output)

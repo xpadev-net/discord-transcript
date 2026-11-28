@@ -5048,12 +5048,20 @@ impl ScaffoldHandler {
         }) {
             Ok(path) => path,
             Err(reason) => {
-                warn!(meeting_id = %chunk.meeting_id, reason, "failed to prepare live ASR audio; retrying transcription");
-                self.retry_live_transcription_job(&live_job, &reason).await;
+                // A chunk that cannot be decoded will not decode on a retry
+                // either; defer it to final ASR so it cannot block the queue.
+                warn!(meeting_id = %chunk.meeting_id, reason, "failed to prepare live ASR audio; deferring to final transcription");
+                self.fail_live_transcription_job(live_job, &reason).await;
                 return;
             }
         };
-        let request = if let Some(objects) = self.recording_objects.clone() {
+        // Decoded Opus chunks are sent from the local WAV, so no full-size WAV
+        // copy is uploaded next to the compressed object.
+        let s3_objects = self
+            .recording_objects
+            .clone()
+            .filter(|_| !crate::audio::meeting_audio::is_opus_chunk_path(&chunk.saved.path));
+        let request = if let Some(objects) = s3_objects {
             let path = asr_path.clone();
             let speaker_id = chunk.user_id.clone();
             let offset_ms = chunk.start_ms.saturating_sub(base_start_ms);
@@ -10058,8 +10066,21 @@ impl ScaffoldHandler {
             ],
         };
         let cleanup_meeting_id = claimed_job.meeting_id.clone();
+        let cleanup_objects = self.recording_objects.clone();
         match tokio::task::spawn_blocking(move || {
             for dir in cleanup_dirs {
+                // The ASR-ready WAVs were mirrored to the object store for the
+                // endpoint to read; drop those copies along with the local ones.
+                if let Some(objects) = &cleanup_objects
+                    && let Some(prefix) = objects.object_prefix(&dir.join("transcription_chunks"))
+                    && let Err(err) = objects.delete_prefix(&prefix)
+                {
+                    warn!(
+                        meeting_id = %cleanup_meeting_id,
+                        error = %err,
+                        "failed to remove ASR intermediate objects"
+                    );
+                }
                 if let Err(err) = crate::audio::meeting_audio::remove_asr_intermediates(&dir) {
                     warn!(
                         meeting_id = %cleanup_meeting_id,

@@ -1876,6 +1876,34 @@ mod tests {
     }
 
     #[test]
+    fn s3_chunk_storage_uploads_ogg_chunks_as_opus_objects() {
+        let base = temp_dir("put_opus");
+        let _ = std::fs::remove_dir_all(&base);
+        let (fake, dyn_store) = fake_store();
+        let objects = RecordingObjectStore::new(dyn_store, String::new(), 900, &base);
+        let storage = MeetingChunkStorage::new(layout_meeting(&base), "m1", Some(objects.clone()));
+        let frames = vec![Some(crate::audio::opus_chunk::OPUS_SILENCE_FRAME.to_vec()); 5];
+        let ogg = crate::audio::opus_chunk::build_opus_chunk(&frames, 2).unwrap();
+
+        let saved = storage
+            .save_chunk("m1", "u1", 1, 0, &ogg)
+            .expect("save should succeed");
+        objects.wait_uploads_idle();
+
+        assert_eq!(
+            saved.path.extension().and_then(|e| e.to_str()),
+            Some("opus")
+        );
+        assert_eq!(std::fs::read(&saved.path).unwrap(), ogg);
+        let puts = fake.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        assert!(puts[0].0.ends_with("_1_0.opus"), "{}", puts[0].0);
+        assert_eq!(puts[0].1, ogg);
+        assert_eq!(puts[0].2, "audio/ogg");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn s3_chunk_storage_stages_locally_and_puts_object() {
         let base = temp_dir("put_ok");
         let _ = std::fs::remove_dir_all(&base);

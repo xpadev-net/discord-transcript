@@ -75,7 +75,7 @@ const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 512 * 1024 * 1024;
 
 /// `MIN_FREE_DISK_BYTES` (0 disables). Read once; invalid values fall back to
 /// the default so a typo cannot silently turn the guard off.
-fn min_free_disk_bytes() -> u64 {
+pub(crate) fn min_free_disk_bytes() -> u64 {
     static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
         std::env::var("MIN_FREE_DISK_BYTES")
@@ -107,7 +107,7 @@ fn available_disk_bytes(_dir: &Path) -> Option<u64> {
 /// recording session's pending-chunk retry and `audio_loss` accounting, so a
 /// full disk is surfaced rather than leaving truncated files behind. An
 /// unreadable free-space figure never blocks recording.
-fn ensure_free_disk_space(
+pub(crate) fn ensure_free_disk_space(
     dir: &Path,
     incoming_bytes: u64,
     min_free_bytes: u64,
