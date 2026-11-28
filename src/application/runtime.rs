@@ -5034,8 +5034,20 @@ impl ScaffoldHandler {
         );
         // The recording writer only enqueues the initial mirrored S3 upload.
         // Wait for a receipt for this exact chunk before Whisper reads it.
+        // Ogg/Opus chunks are decoded to a WAV beside them; the ASR endpoint
+        // only receives WAV.
+        let asr_path = match tokio::task::block_in_place(|| {
+            crate::audio::meeting_audio::asr_wav_path_for_chunk(&chunk.saved.path)
+        }) {
+            Ok(path) => path,
+            Err(reason) => {
+                warn!(meeting_id = %chunk.meeting_id, reason, "failed to prepare live ASR audio; retrying transcription");
+                self.retry_live_transcription_job(&live_job, &reason).await;
+                return;
+            }
+        };
         let request = if let Some(objects) = self.recording_objects.clone() {
-            let path = chunk.saved.path.clone();
+            let path = asr_path.clone();
             let speaker_id = chunk.user_id.clone();
             let offset_ms = chunk.start_ms.saturating_sub(base_start_ms);
             let result = tokio::task::block_in_place(|| {
@@ -5069,7 +5081,7 @@ impl ScaffoldHandler {
                 }
             }
         } else {
-            AsrRequest::local_file(chunk.saved.path.clone(), language, prompt)
+            AsrRequest::local_file(asr_path, language, prompt)
         };
         let transcription = tokio::task::block_in_place(|| whisper.infer(&request));
         let mut segments = match transcription {

@@ -685,6 +685,36 @@ fn parse_chunk_filename(path: &Path) -> Result<ParsedFilename, String> {
     })
 }
 
+/// Returns a WAV file path the ASR endpoint can read for a stored chunk.
+/// WAV chunks are returned unchanged; an Ogg/Opus chunk is decoded into
+/// `transcription_chunks/<name>.live.wav` beside it (removed with the other
+/// ASR intermediates once the final transcript is stored).
+pub fn asr_wav_path_for_chunk(path: &Path) -> Result<PathBuf, String> {
+    if !is_opus_chunk_path(path) {
+        return Ok(path.to_path_buf());
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| "chunk path has no parent directory".to_owned())?
+        .join(ASR_CHUNK_DIR);
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "chunk path has no file name".to_owned())?;
+    let output = dir.join(format!("{}.live.wav", file_name.to_string_lossy()));
+    if output.is_file() {
+        return Ok(output);
+    }
+    let (rate, pcm) = read_opus_pcm(path)?;
+    let wav = build_wav_bytes_raw(&pcm, rate, 1, 16)
+        .map_err(|err| format!("failed to encode live ASR chunk: {err}"))?;
+    fs::create_dir_all(&dir).map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+    let tmp = output.with_extension("wav.tmp");
+    fs::write(&tmp, wav).map_err(|err| format!("failed to write {}: {err}", tmp.display()))?;
+    fs::rename(&tmp, &output)
+        .map_err(|err| format!("failed to publish {}: {err}", output.display()))?;
+    Ok(output)
+}
+
 /// Decodes a stored Ogg/Opus chunk to the same mono PCM a WAV chunk yields.
 pub fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
     let file_size = path
@@ -1558,6 +1588,27 @@ mod manifest_tests {
             assert_eq!(rate, if resample { 16_000 } else { 48_000 });
             assert!(!pcm.is_empty());
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn asr_wav_path_decodes_opus_and_passes_wav_through() {
+        let root =
+            std::env::temp_dir().join(format!("opus_live_{}_{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let wav = root.join("a_1_0.wav");
+        assert_eq!(asr_wav_path_for_chunk(&wav).unwrap(), wav);
+        write_opus_fixture(&root, "a_2_1000.opus", 10);
+        let out = asr_wav_path_for_chunk(&root.join("a_2_1000.opus")).unwrap();
+        assert!(out.ends_with("transcription_chunks/a_2_1000.opus.live.wav"));
+        let (rate, pcm) = read_wav_pcm(&out).unwrap();
+        assert_eq!((rate, pcm.len()), (48_000, 10 * 960 * 2));
+        // idempotent
+        assert_eq!(
+            asr_wav_path_for_chunk(&root.join("a_2_1000.opus")).unwrap(),
+            out
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }
