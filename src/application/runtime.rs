@@ -622,7 +622,7 @@ pub(crate) fn has_nonempty_audio_chunk(meeting_dir: &Path) -> Result<bool, Strin
             .extension()
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_lowercase());
-        let is_candidate = matches!(ext.as_deref(), Some("wav"))
+        let is_candidate = matches!(ext.as_deref(), Some("wav" | "opus"))
             && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixdown");
         if !is_candidate {
             continue;
@@ -3499,7 +3499,7 @@ fn mix_manifest_window(
         if crate::audio::meeting_audio::is_opus_chunk_path(&chunk.path) {
             // Ogg/Opus has no sample-addressable body: decode the (short)
             // chunk and slice the requested window out of the PCM.
-            let (_, pcm) = crate::audio::meeting_audio::read_opus_pcm(&chunk.path)?;
+            let pcm = crate::audio::meeting_audio::read_opus_pcm_cached(&chunk.path)?;
             let from = source_sample.saturating_mul(2);
             let window = pcm.get(from..from + byte_count).ok_or_else(|| {
                 format!(
@@ -14503,6 +14503,7 @@ mod status_message_tests {
             build_opus_chunk(&frames, 2).unwrap(),
         )
         .unwrap();
+        assert!(has_nonempty_audio_chunk(&dir).unwrap());
         let path = merge_user_chunks_to_mixdown(&dir, true).unwrap();
         let wav = std::fs::read(&path).unwrap();
         // 2 s of 16 kHz mono 16-bit + 44-byte header

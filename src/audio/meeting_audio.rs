@@ -557,7 +557,9 @@ fn load_opus_chunk_metadata(path: &Path) -> Result<AudioChunkManifestEntry, Stri
         start_ms,
         duration_ms,
         sample_rate,
-        file_size_bytes,
+        // Budgets (S3 final-ASR bytes) are charged for what the chunk expands
+        // to when it is decoded to WAV for upload, not its compressed size.
+        file_size_bytes: pcm_data_size_bytes.saturating_add(WAV_HEADER_BYTES as u64),
         pcm_data_size_bytes,
         path: path.to_path_buf(),
     })
@@ -687,6 +689,41 @@ fn parse_chunk_filename(path: &Path) -> Result<ParsedFilename, String> {
 
 /// Decodes a stored Ogg/Opus chunk to the same mono PCM a WAV chunk yields.
 pub fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
+    read_opus_pcm_uncached(path)
+}
+
+/// Like [`read_opus_pcm`] but keeps the last few decoded chunks so a
+/// windowed reader (the streaming mixdown) decodes each chunk once instead of
+/// once per window.
+pub fn read_opus_pcm_cached(path: &Path) -> Result<std::sync::Arc<Vec<u8>>, String> {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    const CAPACITY: usize = 8;
+    thread_local! {
+        static CACHE: RefCell<Vec<(PathBuf, Arc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+    }
+    if let Some(hit) = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(cached, _)| cached == path)
+            .map(|(_, pcm)| Arc::clone(pcm))
+    }) {
+        return Ok(hit);
+    }
+    let (_, pcm) = read_opus_pcm_uncached(path)?;
+    let pcm = Arc::new(pcm);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((path.to_path_buf(), Arc::clone(&pcm)));
+    });
+    Ok(pcm)
+}
+
+fn read_opus_pcm_uncached(path: &Path) -> Result<(u32, Vec<u8>), String> {
     let file_size = path
         .metadata()
         .map_err(|err| format!("failed to stat {}: {err}", path.display()))?
