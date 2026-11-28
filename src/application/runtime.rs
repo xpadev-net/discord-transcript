@@ -622,7 +622,7 @@ pub(crate) fn has_nonempty_audio_chunk(meeting_dir: &Path) -> Result<bool, Strin
             .extension()
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_lowercase());
-        let is_candidate = matches!(ext.as_deref(), Some("wav"))
+        let is_candidate = matches!(ext.as_deref(), Some("wav" | "opus"))
             && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixdown");
         if !is_candidate {
             continue;
@@ -3496,28 +3496,43 @@ fn mix_manifest_window(
         let byte_count = sample_count
             .checked_mul(2)
             .ok_or_else(|| "mixdown source window size overflow".to_owned())?;
-        let mut file = fs::File::open(&chunk.path).map_err(|err| {
-            format!(
-                "failed to open mixdown source {}: {err}",
-                chunk.path.display()
-            )
-        })?;
-        file.seek(SeekFrom::Start(
-            44u64.saturating_add((source_sample as u64).saturating_mul(2)),
-        ))
-        .map_err(|err| {
-            format!(
-                "failed to seek mixdown source {}: {err}",
-                chunk.path.display()
-            )
-        })?;
-        source.resize(byte_count, 0);
-        file.read_exact(&mut source).map_err(|err| {
-            format!(
-                "failed to read mixdown source {}: {err}",
-                chunk.path.display()
-            )
-        })?;
+        if crate::audio::meeting_audio::is_opus_chunk_path(&chunk.path) {
+            // Ogg/Opus has no sample-addressable body: decode the (short)
+            // chunk and slice the requested window out of the PCM.
+            let pcm = crate::audio::meeting_audio::read_opus_pcm_cached(&chunk.path)?;
+            let from = source_sample.saturating_mul(2);
+            let window = pcm.get(from..from + byte_count).ok_or_else(|| {
+                format!(
+                    "mixdown source {} is shorter than its manifest length",
+                    chunk.path.display()
+                )
+            })?;
+            source.clear();
+            source.extend_from_slice(window);
+        } else {
+            let mut file = fs::File::open(&chunk.path).map_err(|err| {
+                format!(
+                    "failed to open mixdown source {}: {err}",
+                    chunk.path.display()
+                )
+            })?;
+            file.seek(SeekFrom::Start(
+                44u64.saturating_add((source_sample as u64).saturating_mul(2)),
+            ))
+            .map_err(|err| {
+                format!(
+                    "failed to seek mixdown source {}: {err}",
+                    chunk.path.display()
+                )
+            })?;
+            source.resize(byte_count, 0);
+            file.read_exact(&mut source).map_err(|err| {
+                format!(
+                    "failed to read mixdown source {}: {err}",
+                    chunk.path.display()
+                )
+            })?;
+        }
         let target = overlap_start - absolute_start;
         for i in 0..sample_count {
             let sample = i16::from_le_bytes([source[i * 2], source[i * 2 + 1]]) as i32;
@@ -3552,6 +3567,7 @@ fn write_streaming_mixdown_wav(
         }
         (sample_rate, false)
     };
+    let _opus_cache = crate::audio::meeting_audio::OpusDecodeCacheGuard;
     let clusters = stream_mixdown_clusters(chunks, sample_rate);
     let planned_samples = clusters
         .iter()
@@ -14474,6 +14490,26 @@ mod status_message_tests {
             .expect("final persistence should commit");
         assert!(insert_index < live_delete_index);
         assert!(live_delete_index < commit_index);
+    }
+
+    #[test]
+    fn mixdown_streams_opus_chunks() {
+        use crate::audio::opus_chunk::{OPUS_SILENCE_FRAME, build_opus_chunk};
+        let dir = std::env::temp_dir().join(format!("opus_mixdown_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let frames = vec![Some(OPUS_SILENCE_FRAME.to_vec()); 100];
+        std::fs::write(
+            dir.join("alice_1_0.opus"),
+            build_opus_chunk(&frames, 2).unwrap(),
+        )
+        .unwrap();
+        assert!(has_nonempty_audio_chunk(&dir).unwrap());
+        let path = merge_user_chunks_to_mixdown(&dir, true).unwrap();
+        let wav = std::fs::read(&path).unwrap();
+        // 2 s of 16 kHz mono 16-bit + 44-byte header
+        assert_eq!(wav.len(), 44 + 2 * 16_000 * 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

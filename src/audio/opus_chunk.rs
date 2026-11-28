@@ -78,6 +78,40 @@ pub fn build_opus_chunk(frames: &[Option<Vec<u8>>], channels: u8) -> Result<Vec<
     Ok(out)
 }
 
+/// Reads the stream length (samples per channel at 48 kHz) without decoding,
+/// from the number of audio packets. Validates the headers on the way.
+pub fn probe_opus_chunk_samples(bytes: &[u8]) -> Result<u64, String> {
+    let mut reader = PacketReader::new(Cursor::new(bytes));
+    let head = reader
+        .read_packet_expected()
+        .map_err(|err| format!("failed to read OpusHead: {err}"))?;
+    if head.data.len() < 19 || &head.data[..8] != b"OpusHead" || head.data[8] != 1 {
+        return Err("invalid OpusHead".to_owned());
+    }
+    let tags = reader
+        .read_packet_expected()
+        .map_err(|err| format!("failed to read OpusTags: {err}"))?;
+    if tags.data.len() < 8 || &tags.data[..8] != b"OpusTags" {
+        return Err("invalid OpusTags".to_owned());
+    }
+    let mut samples = 0u64;
+    let mut packets = 0u64;
+    while let Some(packet) = reader
+        .read_packet()
+        .map_err(|err| format!("failed to read Opus packet: {err}"))?
+    {
+        // Count each packet's real duration from its TOC; do not assume 20 ms.
+        let count = opus2::packet::get_nb_samples(&packet.data, OPUS_SAMPLE_RATE)
+            .map_err(|err| format!("invalid Opus packet: {err}"))?;
+        samples = samples.saturating_add(count as u64);
+        packets += 1;
+    }
+    if packets == 0 {
+        return Err("Opus chunk contains no audio packets".to_owned());
+    }
+    Ok(samples)
+}
+
 /// Decodes an Ogg/Opus chunk to mono 16-bit little-endian PCM at 48 kHz.
 /// Stereo is averaged to mono, matching how WAV chunks were stored.
 /// `max_pcm_bytes` bounds memory for corrupt or hostile input.
@@ -193,6 +227,15 @@ mod tests {
             .max()
             .unwrap();
         assert!(peak < 1_500, "lost frame should fade to silence: {peak}");
+    }
+
+    #[test]
+    fn probe_matches_decoded_length() {
+        let chunk = build_opus_chunk(&encoded_tone(7), 2).unwrap();
+        let samples = probe_opus_chunk_samples(&chunk).unwrap();
+        let (_, pcm) = decode_opus_chunk(&chunk, usize::MAX).unwrap();
+        assert_eq!(samples * 2, pcm.len() as u64);
+        assert!(probe_opus_chunk_samples(b"junk").is_err());
     }
 
     #[test]
