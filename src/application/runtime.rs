@@ -10073,7 +10073,7 @@ impl ScaffoldHandler {
                 // endpoint to read; drop those copies along with the local ones.
                 if let Some(objects) = &cleanup_objects
                     && let Some(prefix) = objects.object_prefix(&dir.join("transcription_chunks"))
-                    && let Err(err) = objects.delete_prefix(&prefix)
+                    && let Err(err) = objects.delete_objects_under(&prefix)
                 {
                     warn!(
                         meeting_id = %cleanup_meeting_id,

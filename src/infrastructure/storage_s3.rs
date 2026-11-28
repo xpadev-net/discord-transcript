@@ -1117,6 +1117,19 @@ impl RecordingObjectStore {
         Ok(deleted)
     }
 
+    /// Deletes every object under `prefix` WITHOUT cancelling uploads or
+    /// leaving a tombstone, so the same keys can be uploaded again later
+    /// (e.g. regenerated ASR intermediates on a retry).
+    /// Returns how many keys were deleted.
+    pub fn delete_objects_under(&self, prefix: &str) -> Result<usize, S3Error> {
+        let keys = self.objects.list_keys(prefix)?;
+        let deleted = keys.len();
+        if !keys.is_empty() {
+            self.objects.delete_keys(&keys)?;
+        }
+        Ok(deleted)
+    }
+
     /// Deletes only recording objects under a legacy flat meeting prefix:
     /// top-level `*.wav` files and the `speakers/` and
     /// `transcription_chunks/` subtrees. Other objects under the prefix
@@ -2407,6 +2420,15 @@ mod tests {
         let store = RecordingObjectStore::new(dyn_store, String::new(), 900, &base);
         let missing = base.join("workspaces/g/vc/m/audio/none.wav");
         assert!(!store.upload_file(&missing, "audio/wav").unwrap());
+    }
+
+    #[test]
+    fn delete_objects_under_leaves_no_tombstone() {
+        let (fake, dyn_store) = fake_store();
+        *fake.list_result.lock().unwrap() = vec!["workspaces/g/vc/m/a".to_owned()];
+        let store = RecordingObjectStore::new(dyn_store, String::new(), 900, "/data");
+        assert_eq!(store.delete_objects_under("workspaces/g/vc/m/").unwrap(), 1);
+        assert!(fake.puts.lock().unwrap().is_empty());
     }
 
     #[test]
