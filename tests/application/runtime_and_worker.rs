@@ -1564,15 +1564,35 @@ fn app_config_loads_guild_bot_token_encryption_key() {
     let mut values = base_env();
     values.insert(
         "GUILD_BOT_TOKEN_ENCRYPTION_KEY".to_owned(),
-        "secret-key-material".to_owned(),
+        "secret-key-material-0123456789abcdef".to_owned(),
     );
 
     let config = AppConfig::from_map(&values).expect("config should load");
 
     assert_eq!(
         config.guild_bot_token_encryption_key.as_deref(),
-        Some("secret-key-material")
+        Some("secret-key-material-0123456789abcdef")
     );
+}
+
+#[test]
+fn app_config_rejects_short_session_secret_and_encryption_key() {
+    for key in ["WEB_SESSION_SECRET", "GUILD_BOT_TOKEN_ENCRYPTION_KEY"] {
+        let mut values = base_env();
+        values.insert(key.to_owned(), "too-short".to_owned());
+        assert!(
+            AppConfig::from_map(&values).is_err(),
+            "{key} shorter than 32 chars must be rejected"
+        );
+    }
+
+    // 12 characters but 36 UTF-8 bytes: length is counted in characters.
+    let mut values = base_env();
+    values.insert(
+        "WEB_SESSION_SECRET".to_owned(),
+        "日本語日本語日本語日本語".to_owned(),
+    );
+    assert!(AppConfig::from_map(&values).is_err());
 }
 
 #[test]
