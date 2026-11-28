@@ -124,6 +124,8 @@ fn saved_chunks_are_owner_only() {
     let base = std::env::temp_dir().join(format!("storage_fs_perms_{nanos}"));
     let layout = MeetingWorkspaceLayout::new(&base);
     let workspace = layout.for_meeting("g1", "vc1", "m1");
+    // Production prepares the workspace before the first chunk is saved.
+    workspace.ensure_base_dirs().expect("workspace should prepare");
     let storage = LocalChunkStorage::new(workspace, "m1");
 
     let saved = storage

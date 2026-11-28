@@ -351,12 +351,13 @@ impl MeetingWorkspacePaths {
     }
 
     pub fn ensure_base_dirs(&self) -> std::io::Result<()> {
-        fs::create_dir_all(self.audio_dir())?;
-        fs::create_dir_all(self.transcript_dir())?;
-        fs::create_dir_all(self.context_dir())?;
-        fs::create_dir_all(self.summary_dir())?;
-        fs::create_dir_all(self.speakers_dir())?;
-        fs::create_dir_all(self.whisper_debug_dir())
+        use crate::infrastructure::storage_fs::create_private_dir_all;
+        create_private_dir_all(&self.audio_dir())?;
+        create_private_dir_all(&self.transcript_dir())?;
+        create_private_dir_all(&self.context_dir())?;
+        create_private_dir_all(&self.summary_dir())?;
+        create_private_dir_all(&self.speakers_dir())?;
+        create_private_dir_all(&self.whisper_debug_dir())
     }
 
     /// Returns a path relative to the workspace root. Returns None if the

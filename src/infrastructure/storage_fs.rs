@@ -72,7 +72,7 @@ fn temp_chunk_file_path(file_path: &Path) -> Result<PathBuf, ChunkStorageError> 
 }
 
 /// Recordings contain meeting audio, so new directories are owner-only.
-fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
