@@ -622,7 +622,7 @@ pub(crate) fn has_nonempty_audio_chunk(meeting_dir: &Path) -> Result<bool, Strin
             .extension()
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_lowercase());
-        let is_candidate = matches!(ext.as_deref(), Some("wav"))
+        let is_candidate = matches!(ext.as_deref(), Some("wav" | "opus"))
             && path.file_stem().and_then(|stem| stem.to_str()) != Some("mixdown");
         if !is_candidate {
             continue;

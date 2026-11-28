@@ -1551,6 +1551,7 @@ fn is_upload_candidate(rel: &Path) -> bool {
 fn upload_content_type(rel: &Path) -> &'static str {
     match rel.extension().and_then(|ext| ext.to_str()) {
         Some("wav") => "audio/wav",
+        Some("opus") => "audio/ogg",
         Some("json") => "application/json",
         _ => "application/octet-stream",
     }
@@ -1612,17 +1613,21 @@ impl ChunkStorage for S3ChunkStorage {
         start_ms: u64,
         bytes: &[u8],
     ) -> Result<SavedChunk, ChunkStorageError> {
-        self.drop_superseded_staging(start_ms, bytes);
+        let stored = crate::infrastructure::storage_fs::encode_chunk_for_storage(bytes);
+        self.drop_superseded_staging(start_ms, &stored.bytes);
         let saved = self
             .local
-            .save_chunk(meeting_id, user_id, sequence, start_ms, bytes)?;
-        if let Err(err) = self.objects.put_bytes(&saved.path, bytes, "audio/wav") {
+            .save_stored(meeting_id, user_id, sequence, start_ms, &stored)?;
+        if let Err(err) = self
+            .objects
+            .put_bytes(&saved.path, &stored.bytes, stored.content_type)
+        {
             self.failed_staged
                 .lock()
                 .unwrap()
                 .entry(start_ms)
                 .or_default()
-                .push((saved.path.clone(), bytes.len()));
+                .push((saved.path.clone(), stored.bytes.len()));
             return Err(ChunkStorageError::Remote(err));
         }
         Ok(saved)

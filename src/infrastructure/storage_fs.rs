@@ -55,11 +55,18 @@ impl LocalChunkStorage {
         }
     }
 
-    fn chunk_file_path(&self, user_id: &str, sequence: u64, start_ms: u64) -> PathBuf {
+    fn chunk_file_path(
+        &self,
+        user_id: &str,
+        sequence: u64,
+        start_ms: u64,
+        extension: &str,
+    ) -> PathBuf {
         let safe_user_id = sanitize_path_component(user_id);
-        self.workspace
-            .audio_dir()
-            .join(format!("{}_{}_{}.wav", safe_user_id, sequence, start_ms))
+        self.workspace.audio_dir().join(format!(
+            "{}_{}_{}.{extension}",
+            safe_user_id, sequence, start_ms
+        ))
     }
 }
 
@@ -295,16 +302,17 @@ fn simple_hash(input: &str) -> u64 {
     h
 }
 
-impl ChunkStorage for LocalChunkStorage {
-    fn save_chunk(
+impl LocalChunkStorage {
+    /// Writes already-encoded chunk bytes (see [`encode_chunk_for_storage`]).
+    pub fn save_stored(
         &self,
         meeting_id: &str,
         user_id: &str,
         sequence: u64,
         start_ms: u64,
-        bytes: &[u8],
+        stored: &StoredChunk<'_>,
     ) -> Result<SavedChunk, ChunkStorageError> {
-        let file_path = self.chunk_file_path(user_id, sequence, start_ms);
+        let file_path = self.chunk_file_path(user_id, sequence, start_ms, stored.extension);
         if meeting_id != self.meeting_id {
             tracing::warn!(
                 expected = %self.meeting_id,
@@ -317,14 +325,109 @@ impl ChunkStorage for LocalChunkStorage {
                 "chunk path has no parent directory".to_owned(),
             ));
         };
-        create_private_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
-        ensure_free_disk_space(dir, bytes.len() as u64, min_free_disk_bytes())?;
-        write_chunk_atomically(&file_path, bytes)?;
+        fs::create_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
+        ensure_free_disk_space(dir, stored.bytes.len() as u64, min_free_disk_bytes())?;
+        write_chunk_atomically(&file_path, &stored.bytes)?;
 
         Ok(SavedChunk {
             path: file_path,
-            size_bytes: bytes.len(),
+            size_bytes: stored.bytes.len(),
         })
+    }
+}
+
+impl ChunkStorage for LocalChunkStorage {
+    fn save_chunk(
+        &self,
+        meeting_id: &str,
+        user_id: &str,
+        sequence: u64,
+        start_ms: u64,
+        bytes: &[u8],
+    ) -> Result<SavedChunk, ChunkStorageError> {
+        let stored = encode_chunk_for_storage(bytes);
+        self.save_stored(meeting_id, user_id, sequence, start_ms, &stored)
+    }
+}
+
+/// Chunk bytes as they are written to disk and the object store.
+#[derive(Debug, Clone)]
+pub struct StoredChunk<'a> {
+    pub bytes: std::borrow::Cow<'a, [u8]>,
+    pub extension: &'static str,
+    pub content_type: &'static str,
+}
+
+/// `RECORDING_CODEC=opus` stores chunks as Ogg/Opus instead of WAV (default
+/// `wav`). Read once at first use.
+fn recording_codec_is_opus() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("RECORDING_CODEC").is_ok_and(|raw| raw.trim().eq_ignore_ascii_case("opus"))
+    })
+}
+
+/// `RECORDING_OPUS_BITRATE` in bits/second for mono speech (default 32000).
+fn recording_opus_bitrate() -> i32 {
+    static VALUE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("RECORDING_OPUS_BITRATE")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<i32>().ok())
+            .filter(|bitrate| (6_000..=128_000).contains(bitrate))
+            .unwrap_or(32_000)
+    })
+}
+
+/// Encodes a canonical 44-byte-header mono 48 kHz PCM WAV chunk to Ogg/Opus.
+/// Returns `None` when the input is not such a WAV or encoding fails, so the
+/// caller can keep the WAV.
+fn wav_chunk_to_opus(wav: &[u8], bitrate: i32) -> Option<Vec<u8>> {
+    use opus2::{Application, Bitrate, Channels, Encoder};
+    if wav.len() <= 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let channels = u16::from_le_bytes([wav[22], wav[23]]);
+    let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    let bits = u16::from_le_bytes([wav[34], wav[35]]);
+    if channels != 1 || bits != 16 || sample_rate != crate::audio::opus_chunk::OPUS_SAMPLE_RATE {
+        return None;
+    }
+    let pcm = &wav[44..];
+    let mut samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    if samples.is_empty() {
+        return None;
+    }
+    let frame = crate::audio::opus_chunk::OPUS_FRAME_SAMPLES as usize;
+    let padded = samples.len().div_ceil(frame) * frame;
+    samples.resize(padded, 0);
+    let mut encoder = Encoder::new(sample_rate, Channels::Mono, Application::Voip).ok()?;
+    encoder.set_bitrate(Bitrate::Bits(bitrate)).ok()?;
+    let mut packets = Vec::with_capacity(samples.len() / frame);
+    for frame_samples in samples.chunks_exact(frame) {
+        packets.push(Some(encoder.encode_vec(frame_samples, 1_275).ok()?));
+    }
+    crate::audio::opus_chunk::build_opus_chunk(&packets, 1).ok()
+}
+
+/// Applies the configured recording codec to a WAV chunk.
+pub fn encode_chunk_for_storage(wav: &[u8]) -> StoredChunk<'_> {
+    if recording_codec_is_opus()
+        && let Some(opus) = wav_chunk_to_opus(wav, recording_opus_bitrate())
+    {
+        return StoredChunk {
+            bytes: std::borrow::Cow::Owned(opus),
+            extension: "opus",
+            content_type: "audio/ogg",
+        };
+    }
+    StoredChunk {
+        bytes: std::borrow::Cow::Borrowed(wav),
+        extension: "wav",
+        content_type: "audio/wav",
     }
 }
 
@@ -344,5 +447,54 @@ mod disk_guard_tests {
         let dir = std::env::temp_dir();
         assert!(ensure_free_disk_space(&dir, 1, 1).is_ok());
         assert!(ensure_free_disk_space(&dir, u64::MAX, 0).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod opus_encode_tests {
+    use super::*;
+
+    fn tone_wav(samples: usize) -> Vec<u8> {
+        let pcm: Vec<u8> = (0..samples)
+            .flat_map(|n| {
+                let t = n as f32 / 48_000.0;
+                (((t * 440.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16).to_le_bytes()
+            })
+            .collect();
+        crate::audio::build_wav_bytes_raw(&pcm, 48_000, 1, 16).unwrap()
+    }
+
+    #[test]
+    fn wav_chunk_encodes_to_much_smaller_opus_with_same_length() {
+        let wav = tone_wav(48_000 * 2 + 100);
+        let opus = wav_chunk_to_opus(&wav, 32_000).expect("encodes");
+        assert!(
+            opus.len() * 8 < wav.len(),
+            "{} vs {}",
+            opus.len(),
+            wav.len()
+        );
+        let (rate, pcm) = crate::audio::opus_chunk::decode_opus_chunk(&opus, usize::MAX).unwrap();
+        assert_eq!(rate, 48_000);
+        // padded to a whole 20 ms frame
+        assert_eq!(pcm.len(), (48_000 * 2 + 960) * 2);
+    }
+
+    #[test]
+    fn non_wav_or_other_rates_stay_unencoded() {
+        assert!(wav_chunk_to_opus(b"wav-data", 32_000).is_none());
+        let wav = crate::audio::build_wav_bytes_raw(&[0u8; 3200], 16_000, 1, 16).unwrap();
+        assert!(wav_chunk_to_opus(&wav, 32_000).is_none());
+    }
+
+    #[test]
+    fn default_codec_keeps_wav() {
+        if std::env::var_os("RECORDING_CODEC").is_some() {
+            return; // the process-wide codec was overridden for this run
+        }
+        let wav = tone_wav(960);
+        let stored = encode_chunk_for_storage(&wav);
+        assert_eq!(stored.extension, "wav");
+        assert_eq!(stored.content_type, "audio/wav");
     }
 }
