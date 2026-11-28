@@ -71,11 +71,45 @@ fn temp_chunk_file_path(file_path: &Path) -> Result<PathBuf, ChunkStorageError> 
     Ok(file_path.with_file_name(format!("{file_name}.tmp")))
 }
 
+/// Recordings contain meeting audio, so new directories are owner-only.
+fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+/// New chunk files are owner-only (0600) regardless of the process umask.
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::create(path)
+    }
+}
+
 fn write_chunk_atomically(file_path: &Path, bytes: &[u8]) -> Result<(), ChunkStorageError> {
     let temp_path = temp_chunk_file_path(file_path)?;
     let write_result = (|| {
-        let mut file =
-            File::create(&temp_path).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
+        let mut file = create_private_file(&temp_path)
+            .map_err(|err| ChunkStorageError::Io(err.to_string()))?;
         file.write_all(bytes)
             .map_err(|err| ChunkStorageError::Io(err.to_string()))?;
         file.sync_all()
@@ -226,7 +260,7 @@ impl ChunkStorage for LocalChunkStorage {
                 "chunk path has no parent directory".to_owned(),
             ));
         };
-        fs::create_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
+        create_private_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
         write_chunk_atomically(&file_path, bytes)?;
 
         Ok(SavedChunk {

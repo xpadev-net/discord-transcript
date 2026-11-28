@@ -111,3 +111,32 @@ fn local_chunk_storage_keeps_colliding_user_ids_in_distinct_files() {
 
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[cfg(unix)]
+#[test]
+fn saved_chunks_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("storage_fs_perms_{nanos}"));
+    let layout = MeetingWorkspaceLayout::new(&base);
+    let workspace = layout.for_meeting("g1", "vc1", "m1");
+    let storage = LocalChunkStorage::new(workspace, "m1");
+
+    let saved = storage
+        .save_chunk("m1", "u1", 1, 0, b"audio")
+        .expect("chunk should save");
+
+    let file_mode = std::fs::metadata(&saved.path).unwrap().permissions().mode() & 0o777;
+    let dir_mode = std::fs::metadata(saved.path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(file_mode, 0o600);
+    assert_eq!(dir_mode, 0o700);
+    let _ = std::fs::remove_dir_all(&base);
+}
