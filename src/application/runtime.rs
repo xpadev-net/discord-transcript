@@ -4075,8 +4075,14 @@ pub async fn run_bot(
         | GatewayIntents::GUILD_MODERATION
         | GatewayIntents::GUILD_MEMBERS
         | GatewayIntents::MESSAGE_CONTENT;
-    let songbird_config =
-        SongbirdConfig::default().decode_mode(DecodeMode::Decode(DecodeConfig::default()));
+    // `RECORDING_CODEC=opus` stores the received Opus packets as-is, so the
+    // driver only decrypts them instead of also decoding to PCM.
+    let decode_mode = if crate::infrastructure::storage_fs::recording_codec_is_opus() {
+        DecodeMode::Decrypt
+    } else {
+        DecodeMode::Decode(DecodeConfig::default())
+    };
+    let songbird_config = SongbirdConfig::default().decode_mode(decode_mode);
     let voice_manager = songbird::Songbird::serenity_from_config(songbird_config);
     // Bot-originated messages must never ping: voice channel names and other
     // user-controlled text can contain @everyone/@here/user/role mention
@@ -5035,8 +5041,28 @@ impl ScaffoldHandler {
         );
         // The recording writer only enqueues the initial mirrored S3 upload.
         // Wait for a receipt for this exact chunk before Whisper reads it.
-        let request = if let Some(objects) = self.recording_objects.clone() {
-            let path = chunk.saved.path.clone();
+        // Ogg/Opus chunks are decoded to a WAV beside them; the ASR endpoint
+        // only receives WAV.
+        let asr_path = match tokio::task::block_in_place(|| {
+            crate::audio::meeting_audio::asr_wav_path_for_chunk(&chunk.saved.path)
+        }) {
+            Ok(path) => path,
+            Err(reason) => {
+                // A chunk that cannot be decoded will not decode on a retry
+                // either; defer it to final ASR so it cannot block the queue.
+                warn!(meeting_id = %chunk.meeting_id, reason, "failed to prepare live ASR audio; deferring to final transcription");
+                self.fail_live_transcription_job(live_job, &reason).await;
+                return;
+            }
+        };
+        // Decoded Opus chunks are sent from the local WAV, so no full-size WAV
+        // copy is uploaded next to the compressed object.
+        let s3_objects = self
+            .recording_objects
+            .clone()
+            .filter(|_| !crate::audio::meeting_audio::is_opus_chunk_path(&chunk.saved.path));
+        let request = if let Some(objects) = s3_objects {
+            let path = asr_path.clone();
             let speaker_id = chunk.user_id.clone();
             let offset_ms = chunk.start_ms.saturating_sub(base_start_ms);
             let result = tokio::task::block_in_place(|| {
@@ -5070,7 +5096,7 @@ impl ScaffoldHandler {
                 }
             }
         } else {
-            AsrRequest::local_file(chunk.saved.path.clone(), language, prompt)
+            AsrRequest::local_file(asr_path, language, prompt)
         };
         let transcription = tokio::task::block_in_place(|| whisper.infer(&request));
         let mut segments = match transcription {
@@ -10040,8 +10066,21 @@ impl ScaffoldHandler {
             ],
         };
         let cleanup_meeting_id = claimed_job.meeting_id.clone();
+        let cleanup_objects = self.recording_objects.clone();
         match tokio::task::spawn_blocking(move || {
             for dir in cleanup_dirs {
+                // The ASR-ready WAVs were mirrored to the object store for the
+                // endpoint to read; drop those copies along with the local ones.
+                if let Some(objects) = &cleanup_objects
+                    && let Some(prefix) = objects.object_prefix(&dir.join("transcription_chunks"))
+                    && let Err(err) = objects.delete_objects_under(&prefix)
+                {
+                    warn!(
+                        meeting_id = %cleanup_meeting_id,
+                        error = %err,
+                        "failed to remove ASR intermediate objects"
+                    );
+                }
                 if let Err(err) = crate::audio::meeting_audio::remove_asr_intermediates(&dir) {
                     warn!(
                         meeting_id = %cleanup_meeting_id,
@@ -12600,6 +12639,7 @@ mod status_message_tests {
             BufferedFrame {
                 timestamp_ms: 1_000,
                 pcm_16le_bytes: vec![0, 0, 1, 0],
+                opus_packet: None,
             },
         );
         session

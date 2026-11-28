@@ -78,6 +78,41 @@ pub fn build_opus_chunk(frames: &[Option<Vec<u8>>], channels: u8) -> Result<Vec<
     Ok(out)
 }
 
+/// Builds an Ogg/Opus chunk from received packets with wall-clock timestamps
+/// (milliseconds). Gaps between packets are filled with silence frames so the
+/// chunk length matches the timeline; packets that overlap in time (tick
+/// jitter) are simply appended. Packets are stored exactly as received.
+pub fn build_opus_chunk_from_timed_packets(
+    packets: &[(u64, &[u8])],
+    channels: u8,
+) -> Result<Vec<u8>, String> {
+    const FRAME_MS: u64 = OPUS_FRAME_SAMPLES * 1_000 / OPUS_SAMPLE_RATE as u64;
+    /// Longest silence gap filled inside one chunk (matches the 24 h cap).
+    const MAX_FILL_FRAMES: u64 = 24 * 3_600 * 1_000 / FRAME_MS;
+    let mut sorted = packets.to_vec();
+    sorted.sort_by_key(|(timestamp_ms, _)| *timestamp_ms);
+    let Some(&(first_ms, _)) = sorted.first() else {
+        return Err("cannot build an Opus chunk without packets".to_owned());
+    };
+    let mut frames: Vec<Option<Vec<u8>>> = Vec::with_capacity(sorted.len());
+    let mut end_ms = first_ms;
+    for (timestamp_ms, packet) in sorted {
+        if timestamp_ms > end_ms {
+            // Round to the nearest whole frame; the remainder is absorbed
+            // because later gaps are measured against the running end.
+            let fill = (timestamp_ms - end_ms + FRAME_MS / 2) / FRAME_MS;
+            if fill > MAX_FILL_FRAMES {
+                return Err("silence gap too large for one Opus chunk".to_owned());
+            }
+            frames.extend(std::iter::repeat_n(None, fill as usize));
+            end_ms += fill * FRAME_MS;
+        }
+        frames.push(Some(packet.to_vec()));
+        end_ms += FRAME_MS;
+    }
+    build_opus_chunk(&frames, channels)
+}
+
 /// Reads the stream length (samples per channel at 48 kHz) without decoding,
 /// from the number of audio packets. Validates the headers on the way.
 pub fn probe_opus_chunk_samples(bytes: &[u8]) -> Result<u64, String> {
@@ -227,6 +262,23 @@ mod tests {
             .max()
             .unwrap();
         assert!(peak < 1_500, "lost frame should fade to silence: {peak}");
+    }
+
+    #[test]
+    fn timed_packets_fill_gaps_with_silence() {
+        let frames = encoded_tone(3);
+        let packets: Vec<(u64, Vec<u8>)> = vec![
+            (1_000, frames[0].clone().unwrap()),
+            (1_020, frames[1].clone().unwrap()),
+            // 100 ms of silence, then the next packet
+            (1_140, frames[2].clone().unwrap()),
+        ];
+        let refs: Vec<(u64, &[u8])> = packets.iter().map(|(t, p)| (*t, p.as_slice())).collect();
+        let chunk = build_opus_chunk_from_timed_packets(&refs, 2).unwrap();
+        let samples = probe_opus_chunk_samples(&chunk).unwrap();
+        // 2 packets + 5 filler frames + 1 packet = 8 frames = 160 ms
+        assert_eq!(samples, 8 * OPUS_FRAME_SAMPLES);
+        assert!(build_opus_chunk_from_timed_packets(&[], 2).is_err());
     }
 
     #[test]

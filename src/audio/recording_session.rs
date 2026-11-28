@@ -539,6 +539,7 @@ mod tests {
             BufferedFrame {
                 timestamp_ms,
                 pcm_16le_bytes: vec![0, 0, 1, 0],
+                opus_packet: None,
             },
         );
     }

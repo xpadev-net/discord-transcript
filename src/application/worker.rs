@@ -1832,6 +1832,14 @@ pub(crate) fn asr_seconds_from_audio_paths<'a>(
 }
 
 fn asr_audio_duration_ms_from_audio_path(audio_path: &str) -> Result<u64, String> {
+    if crate::audio::meeting_audio::is_opus_chunk_path(std::path::Path::new(audio_path)) {
+        let data = std::fs::read(audio_path)
+            .map_err(|err| format!("failed to read ASR audio file: {err}"))?;
+        let samples = crate::audio::opus_chunk::probe_opus_chunk_samples(&data)?;
+        return Ok(
+            samples.saturating_mul(1_000) / u64::from(crate::audio::opus_chunk::OPUS_SAMPLE_RATE)
+        );
+    }
     let mut file =
         File::open(audio_path).map_err(|err| format!("failed to open ASR audio file: {err}"))?;
     let mut header = [0_u8; 44];
@@ -2185,6 +2193,23 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root);
         assert_eq!(seconds, 1);
+    }
+
+    #[test]
+    fn asr_usage_counts_opus_chunk_duration() {
+        let root = std::env::temp_dir().join(format!("asr-opus-duration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let frames = vec![Some(crate::audio::opus_chunk::OPUS_SILENCE_FRAME.to_vec()); 100];
+        let path = root.join("u_1_0.opus");
+        std::fs::write(
+            &path,
+            crate::audio::opus_chunk::build_opus_chunk(&frames, 2).unwrap(),
+        )
+        .unwrap();
+        let seconds = asr_seconds_from_audio_paths([path.to_str().unwrap()]).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(seconds, 2);
     }
 
     fn stopping_meeting() -> StoredMeeting {

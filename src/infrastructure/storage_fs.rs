@@ -55,11 +55,18 @@ impl LocalChunkStorage {
         }
     }
 
-    fn chunk_file_path(&self, user_id: &str, sequence: u64, start_ms: u64) -> PathBuf {
+    fn chunk_file_path(
+        &self,
+        user_id: &str,
+        sequence: u64,
+        start_ms: u64,
+        extension: &str,
+    ) -> PathBuf {
         let safe_user_id = sanitize_path_component(user_id);
-        self.workspace
-            .audio_dir()
-            .join(format!("{}_{}_{}.wav", safe_user_id, sequence, start_ms))
+        self.workspace.audio_dir().join(format!(
+            "{}_{}_{}.{extension}",
+            safe_user_id, sequence, start_ms
+        ))
     }
 }
 
@@ -68,7 +75,7 @@ const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 512 * 1024 * 1024;
 
 /// `MIN_FREE_DISK_BYTES` (0 disables). Read once; invalid values fall back to
 /// the default so a typo cannot silently turn the guard off.
-fn min_free_disk_bytes() -> u64 {
+pub(crate) fn min_free_disk_bytes() -> u64 {
     static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
         std::env::var("MIN_FREE_DISK_BYTES")
@@ -100,7 +107,7 @@ fn available_disk_bytes(_dir: &Path) -> Option<u64> {
 /// recording session's pending-chunk retry and `audio_loss` accounting, so a
 /// full disk is surfaced rather than leaving truncated files behind. An
 /// unreadable free-space figure never blocks recording.
-fn ensure_free_disk_space(
+pub(crate) fn ensure_free_disk_space(
     dir: &Path,
     incoming_bytes: u64,
     min_free_bytes: u64,
@@ -295,16 +302,17 @@ fn simple_hash(input: &str) -> u64 {
     h
 }
 
-impl ChunkStorage for LocalChunkStorage {
-    fn save_chunk(
+impl LocalChunkStorage {
+    /// Writes already-encoded chunk bytes (see [`encode_chunk_for_storage`]).
+    pub fn save_stored(
         &self,
         meeting_id: &str,
         user_id: &str,
         sequence: u64,
         start_ms: u64,
-        bytes: &[u8],
+        stored: &StoredChunk<'_>,
     ) -> Result<SavedChunk, ChunkStorageError> {
-        let file_path = self.chunk_file_path(user_id, sequence, start_ms);
+        let file_path = self.chunk_file_path(user_id, sequence, start_ms, stored.extension);
         if meeting_id != self.meeting_id {
             tracing::warn!(
                 expected = %self.meeting_id,
@@ -318,13 +326,61 @@ impl ChunkStorage for LocalChunkStorage {
             ));
         };
         create_private_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
-        ensure_free_disk_space(dir, bytes.len() as u64, min_free_disk_bytes())?;
-        write_chunk_atomically(&file_path, bytes)?;
+        ensure_free_disk_space(dir, stored.bytes.len() as u64, min_free_disk_bytes())?;
+        write_chunk_atomically(&file_path, &stored.bytes)?;
 
         Ok(SavedChunk {
             path: file_path,
-            size_bytes: bytes.len(),
+            size_bytes: stored.bytes.len(),
         })
+    }
+}
+
+impl ChunkStorage for LocalChunkStorage {
+    fn save_chunk(
+        &self,
+        meeting_id: &str,
+        user_id: &str,
+        sequence: u64,
+        start_ms: u64,
+        bytes: &[u8],
+    ) -> Result<SavedChunk, ChunkStorageError> {
+        let stored = encode_chunk_for_storage(bytes);
+        self.save_stored(meeting_id, user_id, sequence, start_ms, &stored)
+    }
+}
+
+/// Chunk bytes as they are written to disk and the object store.
+#[derive(Debug, Clone)]
+pub struct StoredChunk<'a> {
+    pub bytes: std::borrow::Cow<'a, [u8]>,
+    pub extension: &'static str,
+    pub content_type: &'static str,
+}
+
+/// `RECORDING_CODEC=opus` keeps the Opus packets Discord sends as Ogg/Opus
+/// chunks instead of decoding them to WAV (default `wav`). Read once.
+pub fn recording_codec_is_opus() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("RECORDING_CODEC").is_ok_and(|raw| raw.trim().eq_ignore_ascii_case("opus"))
+    })
+}
+
+/// Chooses the on-disk form for chunk bytes: an Ogg stream (as built by the
+/// recorder in passthrough mode) is stored as `.opus`, anything else as WAV.
+pub fn encode_chunk_for_storage(bytes: &[u8]) -> StoredChunk<'_> {
+    if bytes.starts_with(b"OggS") {
+        return StoredChunk {
+            bytes: std::borrow::Cow::Borrowed(bytes),
+            extension: "opus",
+            content_type: "audio/ogg",
+        };
+    }
+    StoredChunk {
+        bytes: std::borrow::Cow::Borrowed(bytes),
+        extension: "wav",
+        content_type: "audio/wav",
     }
 }
 
@@ -344,5 +400,29 @@ mod disk_guard_tests {
         let dir = std::env::temp_dir();
         assert!(ensure_free_disk_space(&dir, 1, 1).is_ok());
         assert!(ensure_free_disk_space(&dir, u64::MAX, 0).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod opus_encode_tests {
+    use super::*;
+
+    #[test]
+    fn ogg_bytes_are_stored_as_opus_and_everything_else_as_wav() {
+        let frames = vec![Some(crate::audio::opus_chunk::OPUS_SILENCE_FRAME.to_vec()); 3];
+        let ogg = crate::audio::opus_chunk::build_opus_chunk(&frames, 2).unwrap();
+        let stored = encode_chunk_for_storage(&ogg);
+        assert_eq!(
+            (stored.extension, stored.content_type),
+            ("opus", "audio/ogg")
+        );
+        let wav = crate::audio::build_wav_bytes_raw(&[0u8; 960], 48_000, 1, 16).unwrap();
+        let stored = encode_chunk_for_storage(&wav);
+        assert_eq!(
+            (stored.extension, stored.content_type),
+            ("wav", "audio/wav")
+        );
+        let stored = encode_chunk_for_storage(b"wav-data");
+        assert_eq!(stored.extension, "wav");
     }
 }

@@ -88,11 +88,70 @@ impl RecorderEngine {
         &self,
         candidate: UserChunkCandidate,
     ) -> Result<RecorderOutputChunk, RecorderError> {
-        let wav = build_wav_chunk(&candidate.frames, self.sample_rate)?;
+        // Passthrough frames (`RECORDING_CODEC=opus`) are muxed as received;
+        // `wav.bytes` then holds an Ogg/Opus stream instead of a WAV file.
+        let wav = if candidate
+            .frames
+            .iter()
+            .all(|frame| frame.opus_packet.is_some())
+            && !candidate.frames.is_empty()
+        {
+            let packets: Vec<(u64, &[u8])> = candidate
+                .frames
+                .iter()
+                .filter_map(|frame| {
+                    frame
+                        .opus_packet
+                        .as_deref()
+                        .map(|packet| (frame.timestamp_ms, packet))
+                })
+                .collect();
+            let bytes = crate::audio::opus_chunk::build_opus_chunk_from_timed_packets(&packets, 2)
+                .map_err(RecorderError::Audio)?;
+            WavChunk { bytes }
+        } else {
+            build_wav_chunk(&candidate.frames, self.sample_rate)?
+        };
         Ok(RecorderOutputChunk {
             user_id: candidate.user_id,
             start_ms: candidate.start_ms,
             wav,
         })
+    }
+}
+
+#[cfg(test)]
+mod passthrough_tests {
+    use super::*;
+    use crate::audio::opus_chunk::{OPUS_SILENCE_FRAME, decode_opus_chunk};
+    use std::time::Duration;
+
+    #[test]
+    fn opus_frames_are_muxed_as_received_with_gap_silence() {
+        let mut engine = RecorderEngine::new(
+            ReceiverConfig {
+                chunk_duration: Duration::from_secs(60),
+                silence_flush_duration: Duration::from_secs(30),
+            },
+            48_000,
+        );
+        for timestamp_ms in [1_000u64, 1_020, 1_100] {
+            engine.ingest_frame(
+                "u1",
+                BufferedFrame {
+                    timestamp_ms,
+                    pcm_16le_bytes: Vec::new(),
+                    opus_packet: Some(OPUS_SILENCE_FRAME.to_vec()),
+                },
+            );
+        }
+        let chunks = engine.flush_all().unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].start_ms, 1_000);
+        assert!(chunks[0].wav.bytes.starts_with(b"OggS"));
+        let (rate, pcm) = decode_opus_chunk(&chunks[0].wav.bytes, usize::MAX).unwrap();
+        assert_eq!(rate, 48_000);
+        // 1000..1120 ms = 6 frames of 20 ms, mono 16-bit after the downmix
+        assert_eq!(pcm.len(), 6 * 960 * 2);
     }
 }

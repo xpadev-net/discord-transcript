@@ -30,6 +30,19 @@ impl Default for ReceiverConfig {
 pub struct BufferedFrame {
     pub timestamp_ms: u64,
     pub pcm_16le_bytes: Vec<u8>,
+    /// A received Opus packet kept as-is (`RECORDING_CODEC=opus`). Such a frame
+    /// carries no PCM and always represents [`OPUS_FRAME_MS`] of audio.
+    pub opus_packet: Option<Vec<u8>>,
+}
+
+/// Duration of one received Opus packet (Discord sends 20 ms frames).
+pub const OPUS_FRAME_MS: u64 = 20;
+
+impl BufferedFrame {
+    /// Bytes this frame occupies in the receiver buffers.
+    pub fn payload_len(&self) -> usize {
+        self.pcm_16le_bytes.len() + self.opus_packet.as_ref().map_or(0, Vec::len)
+    }
 }
 
 #[derive(Debug)]
@@ -65,9 +78,7 @@ impl UserAudioBuffer {
     pub fn push_frame(&mut self, frame: BufferedFrame) {
         let now = Instant::now();
         let frame_end_ms = frame_end_ms(&frame).unwrap_or(u64::MAX);
-        self.buffered_bytes = self
-            .buffered_bytes
-            .saturating_add(frame.pcm_16le_bytes.len());
+        self.buffered_bytes = self.buffered_bytes.saturating_add(frame.payload_len());
         self.min_start_ms = Some(
             self.min_start_ms
                 .map_or(frame.timestamp_ms, |start| start.min(frame.timestamp_ms)),
@@ -135,7 +146,7 @@ impl UserAudioBuffer {
         self.frames.len() < MAX_RECEIVER_BUFFERED_FRAMES_PER_USER
             && self
                 .buffered_bytes
-                .checked_add(frame.pcm_16le_bytes.len())
+                .checked_add(frame.payload_len())
                 .is_some_and(|bytes| bytes <= MAX_RECEIVER_BUFFERED_BYTES_PER_USER)
             && self.buffered_span_after(frame, frame_end_ms) <= MAX_RECEIVER_BUFFERED_SPAN_MS
     }
@@ -186,7 +197,7 @@ impl UserAudioBuffer {
             {
                 break;
             }
-            let bytes = frame.pcm_16le_bytes.len();
+            let bytes = frame.payload_len();
             retained_bytes = retained_bytes.saturating_sub(bytes);
             dropped_bytes = dropped_bytes.saturating_add(bytes);
             drop_count += 1;
@@ -204,10 +215,12 @@ impl UserAudioBuffer {
 }
 
 fn frame_end_ms(frame: &BufferedFrame) -> Option<u64> {
-    frame.timestamp_ms.checked_add(pcm_duration_ms(
-        &frame.pcm_16le_bytes,
-        RECEIVER_SPAN_SAMPLE_RATE,
-    ))
+    let duration_ms = if frame.opus_packet.is_some() {
+        OPUS_FRAME_MS
+    } else {
+        pcm_duration_ms(&frame.pcm_16le_bytes, RECEIVER_SPAN_SAMPLE_RATE)
+    };
+    frame.timestamp_ms.checked_add(duration_ms)
 }
 
 #[derive(Debug, Default)]
@@ -224,7 +237,7 @@ impl ReceiverState {
     }
 
     pub fn track_frame(&mut self, user_id: &str, frame: BufferedFrame) {
-        let frame_bytes = frame.pcm_16le_bytes.len();
+        let frame_bytes = frame.payload_len();
         if frame_bytes > MAX_RECEIVER_FRAME_BYTES {
             tracing::warn!(
                 user_id,

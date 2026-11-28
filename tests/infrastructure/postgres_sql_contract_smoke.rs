@@ -214,6 +214,14 @@ fn run_sql_contract_smoke(database_url: &str, schema: &str) -> Result<(), String
         assert_eq!(threads, 1);
     }
     drop(store);
+    // The executor thread exits asynchronously after the store is dropped, so
+    // poll briefly instead of asserting on the very first read.
+    for _ in 0..50 {
+        if postgres_executor_thread_count().is_none_or(|threads| threads == 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     if let Some(threads) = postgres_executor_thread_count() {
         assert_eq!(threads, 0);
     }

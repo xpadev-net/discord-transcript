@@ -1117,6 +1117,19 @@ impl RecordingObjectStore {
         Ok(deleted)
     }
 
+    /// Deletes every object under `prefix` WITHOUT cancelling uploads or
+    /// leaving a tombstone, so the same keys can be uploaded again later
+    /// (e.g. regenerated ASR intermediates on a retry).
+    /// Returns how many keys were deleted.
+    pub fn delete_objects_under(&self, prefix: &str) -> Result<usize, S3Error> {
+        let keys = self.objects.list_keys(prefix)?;
+        let deleted = keys.len();
+        if !keys.is_empty() {
+            self.objects.delete_keys(&keys)?;
+        }
+        Ok(deleted)
+    }
+
     /// Deletes only recording objects under a legacy flat meeting prefix:
     /// top-level `*.wav` files and the `speakers/` and
     /// `transcription_chunks/` subtrees. Other objects under the prefix
@@ -1551,6 +1564,7 @@ fn is_upload_candidate(rel: &Path) -> bool {
 fn upload_content_type(rel: &Path) -> &'static str {
     match rel.extension().and_then(|ext| ext.to_str()) {
         Some("wav") => "audio/wav",
+        Some("opus") => "audio/ogg",
         Some("json") => "application/json",
         _ => "application/octet-stream",
     }
@@ -1612,17 +1626,21 @@ impl ChunkStorage for S3ChunkStorage {
         start_ms: u64,
         bytes: &[u8],
     ) -> Result<SavedChunk, ChunkStorageError> {
-        self.drop_superseded_staging(start_ms, bytes);
+        let stored = crate::infrastructure::storage_fs::encode_chunk_for_storage(bytes);
+        self.drop_superseded_staging(start_ms, &stored.bytes);
         let saved = self
             .local
-            .save_chunk(meeting_id, user_id, sequence, start_ms, bytes)?;
-        if let Err(err) = self.objects.put_bytes(&saved.path, bytes, "audio/wav") {
+            .save_stored(meeting_id, user_id, sequence, start_ms, &stored)?;
+        if let Err(err) = self
+            .objects
+            .put_bytes(&saved.path, &stored.bytes, stored.content_type)
+        {
             self.failed_staged
                 .lock()
                 .unwrap()
                 .entry(start_ms)
                 .or_default()
-                .push((saved.path.clone(), bytes.len()));
+                .push((saved.path.clone(), stored.bytes.len()));
             return Err(ChunkStorageError::Remote(err));
         }
         Ok(saved)
@@ -1868,6 +1886,34 @@ mod tests {
             None
         );
         assert_eq!(store.object_key(std::path::Path::new("/data")), None);
+    }
+
+    #[test]
+    fn s3_chunk_storage_uploads_ogg_chunks_as_opus_objects() {
+        let base = temp_dir("put_opus");
+        let _ = std::fs::remove_dir_all(&base);
+        let (fake, dyn_store) = fake_store();
+        let objects = RecordingObjectStore::new(dyn_store, String::new(), 900, &base);
+        let storage = MeetingChunkStorage::new(layout_meeting(&base), "m1", Some(objects.clone()));
+        let frames = vec![Some(crate::audio::opus_chunk::OPUS_SILENCE_FRAME.to_vec()); 5];
+        let ogg = crate::audio::opus_chunk::build_opus_chunk(&frames, 2).unwrap();
+
+        let saved = storage
+            .save_chunk("m1", "u1", 1, 0, &ogg)
+            .expect("save should succeed");
+        objects.wait_uploads_idle();
+
+        assert_eq!(
+            saved.path.extension().and_then(|e| e.to_str()),
+            Some("opus")
+        );
+        assert_eq!(std::fs::read(&saved.path).unwrap(), ogg);
+        let puts = fake.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        assert!(puts[0].0.ends_with("_1_0.opus"), "{}", puts[0].0);
+        assert_eq!(puts[0].1, ogg);
+        assert_eq!(puts[0].2, "audio/ogg");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2374,6 +2420,15 @@ mod tests {
         let store = RecordingObjectStore::new(dyn_store, String::new(), 900, &base);
         let missing = base.join("workspaces/g/vc/m/audio/none.wav");
         assert!(!store.upload_file(&missing, "audio/wav").unwrap());
+    }
+
+    #[test]
+    fn delete_objects_under_leaves_no_tombstone() {
+        let (fake, dyn_store) = fake_store();
+        *fake.list_result.lock().unwrap() = vec!["workspaces/g/vc/m/a".to_owned()];
+        let store = RecordingObjectStore::new(dyn_store, String::new(), 900, "/data");
+        assert_eq!(store.delete_objects_under("workspaces/g/vc/m/").unwrap(), 1);
+        assert!(fake.puts.lock().unwrap().is_empty());
     }
 
     #[test]

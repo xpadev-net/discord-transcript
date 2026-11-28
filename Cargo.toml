@@ -33,6 +33,7 @@ futures-util = "0.3"
 tower-http = { version = "0.6", features = ["fs"] }
 ogg = "0.9"
 opus2 = "0.4"
+discortp = { version = "0.6", default-features = false, features = ["rtp"] }
 
 [dev-dependencies]
 rig-core = { version = "0.43", features = ["test-utils"] }

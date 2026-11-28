@@ -77,26 +77,71 @@ pub fn adapt_voice_tick(
 ) -> AdaptedVoiceFrames {
     let mut per_user = HashMap::new();
     for (ssrc, voice) in &tick.speaking {
-        let Some(decoded) = &voice.decoded_voice else {
-            continue;
+        let user_id = || {
+            tracker
+                .resolve_user(*ssrc)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| SsrcTracker::fallback_key(*ssrc))
         };
-        if decoded.is_empty() {
-            continue;
+        if let Some(decoded) = &voice.decoded_voice {
+            if decoded.is_empty() {
+                continue;
+            }
+            let mono = stereo_to_mono(decoded);
+            per_user.insert(
+                user_id(),
+                BufferedFrame {
+                    timestamp_ms: now_ms,
+                    pcm_16le_bytes: i16_slice_to_le_bytes(&mono),
+                    opus_packet: None,
+                },
+            );
+        } else if let Some(packet) = voice.packet.as_ref().and_then(opus_payload) {
+            // Passthrough (`DecodeMode::Decrypt`): keep the Opus packet as-is.
+            per_user.insert(
+                user_id(),
+                BufferedFrame {
+                    timestamp_ms: now_ms,
+                    pcm_16le_bytes: Vec::new(),
+                    opus_packet: Some(packet),
+                },
+            );
         }
-        let user_id = tracker
-            .resolve_user(*ssrc)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| SsrcTracker::fallback_key(*ssrc));
-        let mono = stereo_to_mono(decoded);
-        per_user.insert(
-            user_id,
-            BufferedFrame {
-                timestamp_ms: now_ms,
-                pcm_16le_bytes: i16_slice_to_le_bytes(&mono),
-            },
-        );
     }
     AdaptedVoiceFrames { per_user }
+}
+
+/// The Opus payload of a decrypted voice packet: the RTP payload without
+/// Discord's crypto prefix/suffix and without the RTP extension block.
+fn opus_payload(data: &songbird::events::context_data::RtpData) -> Option<Vec<u8>> {
+    use discortp::Packet;
+    let rtp = data.rtp();
+    // In a `VoiceTick`, songbird stores the END position of the payload here
+    // (`payload.len() - crypto suffix`), not a trailing length.
+    slice_opus_payload(
+        rtp.payload(),
+        data.payload_offset,
+        data.payload_end_pad,
+        rtp.get_extension() != 0,
+    )
+}
+
+fn slice_opus_payload(
+    payload: &[u8],
+    offset: usize,
+    end: usize,
+    has_extension: bool,
+) -> Option<Vec<u8>> {
+    use discortp::PacketSize;
+    use discortp::rtp::RtpExtensionPacket;
+    let body = payload.get(offset..end)?;
+    let start = if has_extension {
+        RtpExtensionPacket::new(body)?.packet_size()
+    } else {
+        0
+    };
+    let packet = body.get(start..)?;
+    (!packet.is_empty()).then(|| packet.to_vec())
 }
 
 fn stereo_to_mono(stereo: &[i16]) -> Vec<i16> {
@@ -118,4 +163,28 @@ fn i16_slice_to_le_bytes(input: &[i16]) -> Vec<u8> {
         out.extend_from_slice(&sample.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod opus_payload_tests {
+    use super::slice_opus_payload;
+
+    #[test]
+    fn end_is_an_absolute_position_not_a_trailing_length() {
+        // 4-byte prefix, 100 bytes audio, 16-byte suffix; end = 120 - 16 = 104.
+        let mut payload = vec![0u8; 4];
+        payload.extend((0..100u8).collect::<Vec<_>>());
+        payload.extend([0xEE; 16]);
+        let out = slice_opus_payload(&payload, 4, payload.len() - 16, false).unwrap();
+        assert_eq!(out, (0..100u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn silence_frame_survives() {
+        let mut payload = vec![0u8; 4];
+        payload.extend([0xF8, 0xFF, 0xFE]);
+        payload.extend([0xEE; 16]);
+        let out = slice_opus_payload(&payload, 4, payload.len() - 16, false).unwrap();
+        assert_eq!(out, vec![0xF8, 0xFF, 0xFE]);
+    }
 }
