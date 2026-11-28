@@ -114,13 +114,28 @@ pub fn adapt_voice_tick(
 /// The Opus payload of a decrypted voice packet: the RTP payload without
 /// Discord's crypto prefix/suffix and without the RTP extension block.
 fn opus_payload(data: &songbird::events::context_data::RtpData) -> Option<Vec<u8>> {
-    use discortp::rtp::RtpExtensionPacket;
-    use discortp::{Packet, PacketSize};
+    use discortp::Packet;
     let rtp = data.rtp();
-    let payload = rtp.payload();
-    let end = payload.len().checked_sub(data.payload_end_pad)?;
-    let body = payload.get(data.payload_offset..end)?;
-    let start = if rtp.get_extension() != 0 {
+    // In a `VoiceTick`, songbird stores the END position of the payload here
+    // (`payload.len() - crypto suffix`), not a trailing length.
+    slice_opus_payload(
+        rtp.payload(),
+        data.payload_offset,
+        data.payload_end_pad,
+        rtp.get_extension() != 0,
+    )
+}
+
+fn slice_opus_payload(
+    payload: &[u8],
+    offset: usize,
+    end: usize,
+    has_extension: bool,
+) -> Option<Vec<u8>> {
+    use discortp::PacketSize;
+    use discortp::rtp::RtpExtensionPacket;
+    let body = payload.get(offset..end)?;
+    let start = if has_extension {
         RtpExtensionPacket::new(body)?.packet_size()
     } else {
         0
@@ -148,4 +163,28 @@ fn i16_slice_to_le_bytes(input: &[i16]) -> Vec<u8> {
         out.extend_from_slice(&sample.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod opus_payload_tests {
+    use super::slice_opus_payload;
+
+    #[test]
+    fn end_is_an_absolute_position_not_a_trailing_length() {
+        // 4-byte prefix, 100 bytes audio, 16-byte suffix; end = 120 - 16 = 104.
+        let mut payload = vec![0u8; 4];
+        payload.extend((0..100u8).collect::<Vec<_>>());
+        payload.extend([0xEE; 16]);
+        let out = slice_opus_payload(&payload, 4, payload.len() - 16, false).unwrap();
+        assert_eq!(out, (0..100u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn silence_frame_survives() {
+        let mut payload = vec![0u8; 4];
+        payload.extend([0xF8, 0xFF, 0xFE]);
+        payload.extend([0xEE; 16]);
+        let out = slice_opus_payload(&payload, 4, payload.len() - 16, false).unwrap();
+        assert_eq!(out, vec![0xF8, 0xFF, 0xFE]);
+    }
 }

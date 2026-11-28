@@ -325,7 +325,7 @@ impl LocalChunkStorage {
                 "chunk path has no parent directory".to_owned(),
             ));
         };
-        fs::create_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
+        create_private_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
         ensure_free_disk_space(dir, stored.bytes.len() as u64, min_free_disk_bytes())?;
         write_chunk_atomically(&file_path, &stored.bytes)?;
 
