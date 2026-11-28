@@ -883,6 +883,33 @@ const SPEAKER_PLAYBACK_DIR: &str = "speakers";
 /// `speakers/` so partial audio never clobbers the playback copy.
 const SPEAKER_TRANSCRIPTION_DIR: &str = "transcription_speakers";
 
+/// Directory (beside the meeting's chunks) that holds per-chunk resampled
+/// copies produced only as ASR inputs by `prepare_manifest_asr_inputs`.
+const ASR_CHUNK_DIR: &str = "transcription_chunks";
+
+/// Removes ASR-only derived audio (`transcription_speakers/` and
+/// `transcription_chunks/`) once the final transcript is persisted. Both are
+/// regenerated from the recorded chunks on any retry, so keeping them only
+/// duplicates the meeting's audio on disk until the retention TTL. Returns
+/// the number of directories removed; missing directories are not an error.
+pub fn remove_asr_intermediates(meeting_dir: &Path) -> Result<usize, String> {
+    let mut removed = 0;
+    for name in [SPEAKER_TRANSCRIPTION_DIR, ASR_CHUNK_DIR] {
+        let dir = meeting_dir.join(name);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(&dir)
+                    .map_err(|err| format!("failed to remove {}: {err}", dir.display()))?;
+                removed += 1;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("failed to inspect {}: {err}", dir.display())),
+        }
+    }
+    Ok(removed)
+}
+
 pub fn build_speaker_audio_inputs(
     meeting_dir: &Path,
     resample_to_16k: bool,
@@ -1402,6 +1429,29 @@ mod manifest_tests {
         assert_eq!(chunks[0].start_ms, 5000);
         assert_eq!(chunks[0].sample_rate, 48_000);
         assert_eq!(chunks[0].duration_ms, 500);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_asr_intermediates_keeps_playback_and_chunks() {
+        let root = std::env::temp_dir().join(format!(
+            "asr_intermediates_{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["transcription_speakers", "transcription_chunks", "speakers"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("a.wav"), b"x").unwrap();
+        }
+        fs::write(root.join("u_0.wav"), b"x").unwrap();
+
+        assert_eq!(remove_asr_intermediates(&root).unwrap(), 2);
+        assert!(!root.join("transcription_speakers").exists());
+        assert!(!root.join("transcription_chunks").exists());
+        assert!(root.join("speakers/a.wav").exists());
+        assert!(root.join("u_0.wav").exists());
+        assert_eq!(remove_asr_intermediates(&root).unwrap(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 }

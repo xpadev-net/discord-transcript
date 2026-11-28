@@ -78,6 +78,7 @@ SQL ファイルを個別に `psql` で適用する手順は通常の運用手�
 | `SUMMARY_MODEL` | 未設定 | native の対象モデル id（例: `grok-code-fast-1`）。provider と model が揃っていない場合、summary client は無効として要約 job で設定エラーを返します。 |
 | `RUST_LOG` | `info,serenity=warn,songbird=warn` | ログレベル ([tracing-subscriber EnvFilter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) 形式) |
 | `OPERATIONAL_METRICS_BEARER_TOKEN` | 未設定 | `/metricsz` の Bearer 認証トークン。未設定時は `/metricsz` を無効化します。 |
+| `ADMIN_API_TOKEN` | 未設定 | `/api/admin/*`（システム管理API）の Bearer 認証トークン。32文字以上必須で、`WEB_SESSION_SECRET` とは独立した値にしてください。未設定時は管理APIが使えません（ログイン済みでアクセスすると 503、未ログインなら従来どおり 401）。以前は `WEB_SESSION_SECRET` から導出していたため、管理APIを使う場合は新しく設定し直してください。 |
 
 要約ジョブは録音・Discord gateway と同一プロセスで処理してください。旧 standalone worker によるプロセス分割はサポートしていません。
 
