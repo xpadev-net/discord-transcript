@@ -88,7 +88,7 @@ pub fn load_chunks(meeting_dir: &Path) -> Result<Vec<LoadedChunk>, String> {
         if path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("opus"))
             && path.file_stem().and_then(|s| s.to_str()) != Some("mixdown")
         {
             match load_single_chunk(&path) {
@@ -575,7 +575,15 @@ fn load_chunk_metadata(path: &Path) -> Result<AudioChunkManifestEntry, String> {
 
 fn load_single_chunk(path: &Path) -> Result<LoadedChunk, String> {
     let parsed = parse_chunk_filename(path)?;
-    let (sample_rate, pcm) = read_wav_pcm(path)?;
+    let is_opus = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"));
+    let (sample_rate, pcm) = if is_opus {
+        read_opus_pcm(path)?
+    } else {
+        read_wav_pcm(path)?
+    };
     let duration_ms = pcm_duration_ms(&pcm, sample_rate);
     let start_ms = parsed
         .start_ms
@@ -617,6 +625,23 @@ fn parse_chunk_filename(path: &Path) -> Result<ParsedFilename, String> {
         sequence,
         start_ms,
     })
+}
+
+/// Decodes a stored Ogg/Opus chunk to the same mono PCM a WAV chunk yields.
+fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
+    let file_size = path
+        .metadata()
+        .map_err(|err| format!("failed to stat {}: {err}", path.display()))?
+        .len();
+    if file_size > MAX_LOADED_WAV_FILE_BYTES {
+        return Err(format!(
+            "Opus file too large in {}: {file_size} bytes (max {MAX_LOADED_WAV_FILE_BYTES})",
+            path.display()
+        ));
+    }
+    let data = fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    crate::audio::opus_chunk::decode_opus_chunk(&data, MAX_WAV_CHUNK_PCM_BYTES)
+        .map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn read_wav_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
@@ -1382,6 +1407,29 @@ mod manifest_tests {
         let error = scan_chunk_manifest(&root).expect_err("speaker limit should be enforced");
         assert!(error.contains("too many speaker audio outputs"));
         fs::remove_dir_all(root).expect("fixture directory should be removed");
+    }
+
+    #[test]
+    fn load_chunks_reads_opus_alongside_wav() {
+        use crate::audio::opus_chunk::{OPUS_SILENCE_FRAME, build_opus_chunk};
+        let root =
+            std::env::temp_dir().join(format!("opus_load_{}_{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let frames = vec![Some(OPUS_SILENCE_FRAME.to_vec()); 25];
+        fs::write(
+            root.join("alice_3_5000.opus"),
+            build_opus_chunk(&frames, 2).unwrap(),
+        )
+        .unwrap();
+        let chunks = load_chunks(&root).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].user_id, "alice");
+        assert_eq!(chunks[0].sequence, 3);
+        assert_eq!(chunks[0].start_ms, 5000);
+        assert_eq!(chunks[0].sample_rate, 48_000);
+        assert_eq!(chunks[0].duration_ms, 500);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
