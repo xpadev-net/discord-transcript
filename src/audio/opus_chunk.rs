@@ -94,21 +94,22 @@ pub fn probe_opus_chunk_samples(bytes: &[u8]) -> Result<u64, String> {
     if tags.data.len() < 8 || &tags.data[..8] != b"OpusTags" {
         return Err("invalid OpusTags".to_owned());
     }
-    let mut last_absgp = 0u64;
+    let mut samples = 0u64;
     let mut packets = 0u64;
     while let Some(packet) = reader
         .read_packet()
         .map_err(|err| format!("failed to read Opus packet: {err}"))?
     {
+        // Count each packet's real duration from its TOC; do not assume 20 ms.
+        let count = opus2::packet::get_nb_samples(&packet.data, OPUS_SAMPLE_RATE)
+            .map_err(|err| format!("invalid Opus packet: {err}"))?;
+        samples = samples.saturating_add(count as u64);
         packets += 1;
-        last_absgp = packet.absgp_page();
     }
     if packets == 0 {
         return Err("Opus chunk contains no audio packets".to_owned());
     }
-    // Chunks are written with 20 ms packets, so the packet count and the
-    // final granule position agree; prefer the larger to stay safe.
-    Ok(last_absgp.max(packets * OPUS_FRAME_SAMPLES))
+    Ok(samples)
 }
 
 /// Decodes an Ogg/Opus chunk to mono 16-bit little-endian PCM at 48 kHz.
