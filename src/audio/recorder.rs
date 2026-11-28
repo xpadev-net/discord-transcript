@@ -88,7 +88,7 @@ impl RecorderEngine {
         &self,
         candidate: UserChunkCandidate,
     ) -> Result<RecorderOutputChunk, RecorderError> {
-        // Passthrough frames (`RECORDING_CODEC=opus`) are muxed as received;
+        // Passthrough frames  are muxed as received;
         // `wav.bytes` then holds an Ogg/Opus stream instead of a WAV file.
         let wav = if candidate
             .frames
