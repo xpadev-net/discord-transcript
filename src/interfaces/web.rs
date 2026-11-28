@@ -1115,7 +1115,7 @@ pub fn create_router(state: WebState) -> Router {
 // ========== Security headers ==========
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
-style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https:; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' http: https:; \
 connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; \
 frame-ancestors 'none'";
 
@@ -1133,10 +1133,7 @@ fn apply_security_headers(headers: &mut HeaderMap, hsts: bool) {
     set(header::X_FRAME_OPTIONS, "DENY");
     set(header::REFERRER_POLICY, "same-origin");
     if hsts {
-        set(
-            header::STRICT_TRANSPORT_SECURITY,
-            "max-age=31536000; includeSubDomains",
-        );
+        set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000");
     }
 }
 
