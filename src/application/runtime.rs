@@ -9982,6 +9982,29 @@ impl ScaffoldHandler {
             return Err(retry_scheduled_error(&claimed_job, err));
         }
 
+        // The final transcript is durable, so ASR-only derived audio can go;
+        // a retry regenerates it from the recorded chunks. Best-effort.
+        if let SummaryInputSource::Audio { meeting_dir, .. } = &summary_input_source {
+            let meeting_dir = meeting_dir.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::audio::meeting_audio::remove_asr_intermediates(&meeting_dir)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => warn!(
+                    meeting_id = %claimed_job.meeting_id,
+                    error = %err,
+                    "failed to remove ASR intermediate audio"
+                ),
+                Err(err) => warn!(
+                    meeting_id = %claimed_job.meeting_id,
+                    error = %err,
+                    "ASR intermediate cleanup task failed"
+                ),
+            }
+        }
+
         // Persist successful ASR before rebuilding playback-only PCM artifacts.
         // Large S3-backed meetings can exhaust memory while mixing down, so a
         // retry must be able to recover the completed transcript without
