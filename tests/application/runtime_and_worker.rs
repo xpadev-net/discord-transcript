@@ -1577,7 +1577,11 @@ fn app_config_loads_guild_bot_token_encryption_key() {
 
 #[test]
 fn app_config_rejects_short_session_secret_and_encryption_key() {
-    for key in ["WEB_SESSION_SECRET", "GUILD_BOT_TOKEN_ENCRYPTION_KEY"] {
+    for key in [
+        "WEB_SESSION_SECRET",
+        "GUILD_BOT_TOKEN_ENCRYPTION_KEY",
+        "ADMIN_API_TOKEN",
+    ] {
         let mut values = base_env();
         values.insert(key.to_owned(), "too-short".to_owned());
         assert!(

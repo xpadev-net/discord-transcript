@@ -450,6 +450,9 @@ pub struct GuildBotTokenRuntimeConfig {
     pub cipher: Option<Arc<BotTokenCipher>>,
     pub revision_tx: Option<watch::Sender<u64>>,
     pub operational_metrics_bearer_token: Option<String>,
+    /// Bearer token for `/api/admin/*`. Independent of the session secret;
+    /// the admin API answers 503 while it is unset.
+    pub admin_api_token: Option<String>,
     pub summary_job_wakeups: Option<SummaryJobWakeups>,
 }
 
@@ -466,6 +469,7 @@ pub struct WebState {
     pub http_client: reqwest::Client,
     pub guild_bot_token_cipher: Option<Arc<BotTokenCipher>>,
     operational_metrics_bearer_token: Option<Arc<str>>,
+    admin_api_token: Option<Arc<str>>,
     /// Cache: resolved effective bot token for the configured guild.
     bot_token_cache: BotTokenCache,
     bot_token_revision_tx: Option<watch::Sender<u64>>,
@@ -521,6 +525,7 @@ impl WebState {
             operational_metrics_bearer_token: guild_bot_token
                 .operational_metrics_bearer_token
                 .map(Arc::<str>::from),
+            admin_api_token: guild_bot_token.admin_api_token.map(Arc::<str>::from),
             bot_token_cache: Arc::new(tokio::sync::RwLock::new(BotTokenCacheState::default())),
             bot_token_revision_tx: guild_bot_token.revision_tx,
             operational_metrics_cache: Arc::new(Mutex::new(None)),
@@ -4519,18 +4524,10 @@ fn authorize_bearer_request(
 }
 
 fn authorize_system_admin_request(
-    auth: Option<&AuthConfig>,
+    expected_token: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<(), StatusCode> {
-    let Some(auth) = auth else {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    let expected = system_admin_bearer_token(auth);
-    authorize_bearer_request(Some(&expected), headers)
-}
-
-fn system_admin_bearer_token(auth: &AuthConfig) -> String {
-    hmac_hex(&auth.session_secret, "system-admin:v1")
+    authorize_bearer_request(expected_token, headers)
 }
 
 async fn require_system_admin_request(
@@ -4538,7 +4535,7 @@ async fn require_system_admin_request(
     headers: &HeaderMap,
     user_id: &str,
 ) -> Result<(), StatusCode> {
-    authorize_system_admin_request(state.auth.as_deref(), headers)?;
+    authorize_system_admin_request(state.admin_api_token.as_deref(), headers)?;
     require_current_user_is_guild_admin(state, user_id).await
 }
 
@@ -14705,14 +14702,14 @@ mod guild_api_tests {
         normalize_summary_template_request, normalize_target_guild_id,
         parse_admin_guild_plan_assignment_list_query, parse_job_cancel_request_body,
         parse_job_list_query, parse_job_retry_request_body, permission_cache_ttl,
-        permissions_for_grant, rbac_audit_detail, rbac_permission_catalog,
-        system_admin_bearer_token, target_auth_config, target_guild_has_active_installation,
-        target_guild_rbac_path, target_guild_settings_path, user_can_access_target_guild,
-        validate_authorized_domain_knowledge_create, validate_authorized_domain_knowledge_update,
-        validate_authorized_guild_bot_token_update, validate_authorized_guild_settings_update,
-        validate_authorized_summary_template_request, validate_domain_knowledge_item_id,
-        validate_guild_settings_update, validate_rbac_role_exists, validate_resource_id,
-        validate_summary_template_id, voice_channel_label,
+        permissions_for_grant, rbac_audit_detail, rbac_permission_catalog, target_auth_config,
+        target_guild_has_active_installation, target_guild_rbac_path, target_guild_settings_path,
+        user_can_access_target_guild, validate_authorized_domain_knowledge_create,
+        validate_authorized_domain_knowledge_update, validate_authorized_guild_bot_token_update,
+        validate_authorized_guild_settings_update, validate_authorized_summary_template_request,
+        validate_domain_knowledge_item_id, validate_guild_settings_update,
+        validate_rbac_role_exists, validate_resource_id, validate_summary_template_id,
+        voice_channel_label,
     };
     use crate::domain::ai_memory::{AiMemorySourceType, AiMemoryTag};
     use crate::domain::authz::RbacPermission;
@@ -16161,19 +16158,10 @@ mod guild_api_tests {
 
     #[test]
     fn system_admin_request_authorization_uses_bearer_boundary() {
-        let auth = AuthConfig {
-            client_id: "client".to_owned(),
-            client_secret: "client-secret".to_owned(),
-            session_secret: "session-secret".to_owned(),
-            redirect_uri: "https://example.test/auth/callback".to_owned(),
-            guild_id: "guild-1".to_owned(),
-            bot_token: "bot-token".to_owned(),
-            secure_cookie: true,
-        };
-        let admin_token = system_admin_bearer_token(&auth);
+        let admin_token = "dedicated-admin-api-token-0123456789";
         let empty_headers = HeaderMap::new();
         assert_eq!(
-            authorize_system_admin_request(Some(&auth), &empty_headers),
+            authorize_system_admin_request(Some(admin_token), &empty_headers),
             Err(StatusCode::UNAUTHORIZED)
         );
         assert_eq!(
@@ -16187,16 +16175,16 @@ mod guild_api_tests {
             HeaderValue::from_static("Bearer operational-metrics-token"),
         );
         assert_eq!(
-            authorize_system_admin_request(Some(&auth), &headers),
+            authorize_system_admin_request(Some(admin_token), &headers),
             Err(StatusCode::UNAUTHORIZED)
         );
         headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {admin_token}"))
-                .expect("derived admin token should be a valid header"),
+                .expect("admin token should be a valid header"),
         );
         assert_eq!(
-            authorize_system_admin_request(Some(&auth), &headers),
+            authorize_system_admin_request(Some(admin_token), &headers),
             Ok(())
         );
     }

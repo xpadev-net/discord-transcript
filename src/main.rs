@@ -304,6 +304,7 @@ async fn run_web_and_gateway(config: AppConfig) -> Result<(), Box<dyn std::error
             cipher: guild_bot_token_cipher.clone(),
             revision_tx: Some(bot_token_revision_tx),
             operational_metrics_bearer_token: config.operational_metrics_bearer_token.clone(),
+            admin_api_token: config.admin_api_token.clone(),
             summary_job_wakeups: Some(summary_job_wakeups.clone()),
         },
         config.static_files_dir.clone(),
