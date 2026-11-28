@@ -1590,6 +1590,11 @@ fn app_config_rejects_short_session_secret_and_encryption_key() {
         );
     }
 
+    // Admin token must be usable in an HTTP header: non-ASCII is rejected.
+    let mut values = base_env();
+    values.insert("ADMIN_API_TOKEN".to_owned(), "鍵".repeat(32));
+    assert!(AppConfig::from_map(&values).is_err());
+
     // 12 characters but 36 UTF-8 bytes: length is counted in characters.
     let mut values = base_env();
     values.insert(

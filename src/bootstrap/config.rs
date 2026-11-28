@@ -364,8 +364,7 @@ impl AppConfig {
             operational_metrics_bearer_token: optional_env("OPERATIONAL_METRICS_BEARER_TOKEN")
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
-            admin_api_token: validate_min_secret_len(
-                "ADMIN_API_TOKEN",
+            admin_api_token: validate_admin_api_token(
                 optional_env("ADMIN_API_TOKEN").map(|value| value.trim().to_owned()),
             )?,
             guild_bot_token_encryption_key: validate_min_secret_len(
@@ -507,8 +506,7 @@ impl AppConfig {
                 values,
                 "OPERATIONAL_METRICS_BEARER_TOKEN",
             ),
-            admin_api_token: validate_min_secret_len(
-                "ADMIN_API_TOKEN",
+            admin_api_token: validate_admin_api_token(
                 optional_from_map(values, "ADMIN_API_TOKEN").map(|value| value.trim().to_owned()),
             )?,
             guild_bot_token_encryption_key: validate_min_secret_len(
@@ -697,6 +695,21 @@ fn validate_min_secret_len(
             Err(ConfigError::InvalidEnv {
                 key,
                 value: format!("must be at least {MIN_SECRET_LEN} characters"),
+            })
+        }
+        other => Ok(other),
+    }
+}
+
+/// The admin token travels in an `Authorization: Bearer` header, so besides the
+/// minimum length it must be printable ASCII without whitespace.
+fn validate_admin_api_token(value: Option<String>) -> Result<Option<String>, ConfigError> {
+    let value = validate_min_secret_len("ADMIN_API_TOKEN", value)?;
+    match value {
+        Some(token) if !token.is_empty() && !token.bytes().all(|b| b.is_ascii_graphic()) => {
+            Err(ConfigError::InvalidEnv {
+                key: "ADMIN_API_TOKEN",
+                value: "must contain only printable ASCII characters without spaces".to_owned(),
             })
         }
         other => Ok(other),
