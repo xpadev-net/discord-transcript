@@ -1105,7 +1105,50 @@ pub fn create_router(state: WebState) -> Router {
         .merge(system_admin)
         .merge(protected)
         .fallback_service(spa)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
+}
+
+// ========== Security headers ==========
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' https:; \
+connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; \
+frame-ancestors 'none'";
+
+/// Adds baseline browser hardening headers to every response. Headers already
+/// set by a handler are left untouched. HSTS is only sent when the public URL
+/// is HTTPS (the same condition that marks cookies `Secure`).
+fn apply_security_headers(headers: &mut HeaderMap, hsts: bool) {
+    let mut set = |name: header::HeaderName, value: &'static str| {
+        headers
+            .entry(name)
+            .or_insert(header::HeaderValue::from_static(value));
+    };
+    set(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY);
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::X_FRAME_OPTIONS, "DENY");
+    set(header::REFERRER_POLICY, "same-origin");
+    if hsts {
+        set(
+            header::STRICT_TRANSPORT_SECURITY,
+            "max-age=31536000; includeSubDomains",
+        );
+    }
+}
+
+async fn security_headers(
+    State(state): State<WebState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let hsts = state.auth.as_ref().is_some_and(|auth| auth.secure_cookie);
+    let mut response = next.run(request).await;
+    apply_security_headers(response.headers_mut(), hsts);
+    response
 }
 
 // ========== Auth: middleware ==========
@@ -14355,6 +14398,23 @@ mod operational_endpoint_tests {
             serde_json::from_slice(&body).expect("health response should be valid JSON");
 
         assert_eq!(json, serde_json::json!({ "status": "ok" }));
+    }
+
+    #[test]
+    fn security_headers_are_added_without_overriding_and_hsts_only_over_https() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::X_FRAME_OPTIONS,
+            header::HeaderValue::from_static("SAMEORIGIN"),
+        );
+        super::apply_security_headers(&mut headers, false);
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert!(!headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+
+        super::apply_security_headers(&mut headers, true);
+        assert!(headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
     }
 
     #[test]
