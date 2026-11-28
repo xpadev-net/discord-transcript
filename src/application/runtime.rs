@@ -9983,26 +9983,39 @@ impl ScaffoldHandler {
         }
 
         // The final transcript is durable, so ASR-only derived audio can go;
-        // a retry regenerates it from the recorded chunks. Best-effort.
-        if let SummaryInputSource::Audio { meeting_dir, .. } = &summary_input_source {
-            let meeting_dir = meeting_dir.clone();
-            match tokio::task::spawn_blocking(move || {
-                crate::audio::meeting_audio::remove_asr_intermediates(&meeting_dir)
-            })
-            .await
-            {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) => warn!(
-                    meeting_id = %claimed_job.meeting_id,
-                    error = %err,
-                    "failed to remove ASR intermediate audio"
-                ),
-                Err(err) => warn!(
-                    meeting_id = %claimed_job.meeting_id,
-                    error = %err,
-                    "ASR intermediate cleanup task failed"
-                ),
+        // a retry regenerates it from the recorded chunks. Best-effort. A
+        // recovered run (final transcript already stored) also sweeps the
+        // primary and legacy directories left by an interrupted earlier run.
+        let cleanup_dirs: Vec<PathBuf> = match &summary_input_source {
+            SummaryInputSource::Audio { meeting_dir, .. } => vec![meeting_dir.clone()],
+            SummaryInputSource::FinalTranscript => vec![
+                workspace.audio_dir(),
+                crate::infrastructure::workspace::MeetingWorkspaceLayout::new(
+                    &self.chunk_storage_dir,
+                )
+                .legacy_meeting_dir(&meeting.id),
+            ],
+        };
+        let cleanup_meeting_id = claimed_job.meeting_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            for dir in cleanup_dirs {
+                if let Err(err) = crate::audio::meeting_audio::remove_asr_intermediates(&dir) {
+                    warn!(
+                        meeting_id = %cleanup_meeting_id,
+                        error = %err,
+                        "failed to remove ASR intermediate audio"
+                    );
+                }
             }
+        })
+        .await
+        {
+            Ok(()) => {}
+            Err(err) => warn!(
+                meeting_id = %claimed_job.meeting_id,
+                error = %err,
+                "ASR intermediate cleanup task failed"
+            ),
         }
 
         // Persist successful ASR before rebuilding playback-only PCM artifacts.
