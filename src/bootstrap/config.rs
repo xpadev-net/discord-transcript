@@ -236,6 +236,7 @@ pub struct AppConfig {
     pub discord_client_secret: Option<String>,
     pub web_session_secret: Option<String>,
     pub operational_metrics_bearer_token: Option<String>,
+    pub admin_api_token: Option<String>,
     pub guild_bot_token_encryption_key: Option<String>,
     pub static_files_dir: String,
     pub discord_bot_admin_user_ids: Vec<String>,
@@ -363,6 +364,9 @@ impl AppConfig {
             operational_metrics_bearer_token: optional_env("OPERATIONAL_METRICS_BEARER_TOKEN")
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
+            admin_api_token: validate_admin_api_token(
+                optional_env("ADMIN_API_TOKEN").map(|value| value.trim().to_owned()),
+            )?,
             guild_bot_token_encryption_key: validate_min_secret_len(
                 "GUILD_BOT_TOKEN_ENCRYPTION_KEY",
                 optional_env("GUILD_BOT_TOKEN_ENCRYPTION_KEY").map(|value| value.trim().to_owned()),
@@ -502,6 +506,9 @@ impl AppConfig {
                 values,
                 "OPERATIONAL_METRICS_BEARER_TOKEN",
             ),
+            admin_api_token: validate_admin_api_token(
+                optional_from_map(values, "ADMIN_API_TOKEN").map(|value| value.trim().to_owned()),
+            )?,
             guild_bot_token_encryption_key: validate_min_secret_len(
                 "GUILD_BOT_TOKEN_ENCRYPTION_KEY",
                 optional_from_map(values, "GUILD_BOT_TOKEN_ENCRYPTION_KEY"),
@@ -688,6 +695,21 @@ fn validate_min_secret_len(
             Err(ConfigError::InvalidEnv {
                 key,
                 value: format!("must be at least {MIN_SECRET_LEN} characters"),
+            })
+        }
+        other => Ok(other),
+    }
+}
+
+/// The admin token travels in an `Authorization: Bearer` header, so besides the
+/// minimum length it must be printable ASCII without whitespace.
+fn validate_admin_api_token(value: Option<String>) -> Result<Option<String>, ConfigError> {
+    let value = validate_min_secret_len("ADMIN_API_TOKEN", value)?;
+    match value {
+        Some(token) if !token.is_empty() && !token.bytes().all(|b| b.is_ascii_graphic()) => {
+            Err(ConfigError::InvalidEnv {
+                key: "ADMIN_API_TOKEN",
+                value: "must contain only printable ASCII characters without spaces".to_owned(),
             })
         }
         other => Ok(other),
