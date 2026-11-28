@@ -34,6 +34,10 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
   db:
@@ -61,6 +65,10 @@ services:
     environment:
       DATABASE_URL: postgresql://discord_transcript:${POSTGRES_PASSWORD}@db:5432/discord_transcript
       DATABASE_SSL_MODE: ${DATABASE_SSL_MODE:-disable}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     command: ["discord-transcript", "migrate"]
 
 volumes:

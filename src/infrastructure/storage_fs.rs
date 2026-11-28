@@ -63,6 +63,63 @@ impl LocalChunkStorage {
     }
 }
 
+/// Default floor of free space that must remain after a chunk write.
+const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 512 * 1024 * 1024;
+
+/// `MIN_FREE_DISK_BYTES` (0 disables). Read once; invalid values fall back to
+/// the default so a typo cannot silently turn the guard off.
+fn min_free_disk_bytes() -> u64 {
+    static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("MIN_FREE_DISK_BYTES")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_MIN_FREE_DISK_BYTES)
+    })
+}
+
+/// Free bytes available to unprivileged writers on the filesystem of `dir`.
+#[cfg(unix)]
+fn available_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is NUL-terminated and `stat` is a valid out-pointer.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+fn available_disk_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// Refuse the write instead of filling the disk. The error flows into the
+/// recording session's pending-chunk retry and `audio_loss` accounting, so a
+/// full disk is surfaced rather than leaving truncated files behind. An
+/// unreadable free-space figure never blocks recording.
+fn ensure_free_disk_space(
+    dir: &Path,
+    incoming_bytes: u64,
+    min_free_bytes: u64,
+) -> Result<(), ChunkStorageError> {
+    if min_free_bytes == 0 {
+        return Ok(());
+    }
+    let Some(available) = available_disk_bytes(dir) else {
+        return Ok(());
+    };
+    if available < min_free_bytes.saturating_add(incoming_bytes) {
+        return Err(ChunkStorageError::Io(format!(
+            "insufficient free disk space in {}: {available} bytes available, need {incoming_bytes} plus a {min_free_bytes} byte reserve (MIN_FREE_DISK_BYTES)",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
 fn temp_chunk_file_path(file_path: &Path) -> Result<PathBuf, ChunkStorageError> {
     let file_name = file_path
         .file_name()
@@ -261,11 +318,31 @@ impl ChunkStorage for LocalChunkStorage {
             ));
         };
         create_private_dir_all(dir).map_err(|err| ChunkStorageError::Io(err.to_string()))?;
+        ensure_free_disk_space(dir, bytes.len() as u64, min_free_disk_bytes())?;
         write_chunk_atomically(&file_path, bytes)?;
 
         Ok(SavedChunk {
             path: file_path,
             size_bytes: bytes.len(),
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod disk_guard_tests {
+    use super::*;
+
+    #[test]
+    fn guard_rejects_when_reserve_exceeds_free_space() {
+        let dir = std::env::temp_dir();
+        let err = ensure_free_disk_space(&dir, 1, u64::MAX / 2).unwrap_err();
+        assert!(err.to_string().contains("insufficient free disk space"));
+    }
+
+    #[test]
+    fn guard_allows_small_reserve_and_zero_disables() {
+        let dir = std::env::temp_dir();
+        assert!(ensure_free_disk_space(&dir, 1, 1).is_ok());
+        assert!(ensure_free_disk_space(&dir, u64::MAX, 0).is_ok());
     }
 }
