@@ -30,7 +30,7 @@ impl Default for ReceiverConfig {
 pub struct BufferedFrame {
     pub timestamp_ms: u64,
     pub pcm_16le_bytes: Vec<u8>,
-    /// A received Opus packet kept as-is (`RECORDING_CODEC=opus`). Such a frame
+    /// A received Opus packet kept as-is . Such a frame
     /// carries no PCM and always represents [`OPUS_FRAME_MS`] of audio.
     pub opus_packet: Option<Vec<u8>>,
 }

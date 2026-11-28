@@ -93,7 +93,7 @@ use serenity::all::{
 use serenity::async_trait;
 use serenity::http::Http;
 use serenity::prelude::{Context, EventHandler};
-use songbird::driver::{DecodeConfig, DecodeMode};
+use songbird::driver::DecodeMode;
 use songbird::{
     Config as SongbirdConfig, CoreEvent, Event, EventContext, EventHandler as SongbirdEventHandler,
     SerenityInit,
@@ -4075,13 +4075,9 @@ pub async fn run_bot(
         | GatewayIntents::GUILD_MODERATION
         | GatewayIntents::GUILD_MEMBERS
         | GatewayIntents::MESSAGE_CONTENT;
-    // `RECORDING_CODEC=opus` stores the received Opus packets as-is, so the
-    // driver only decrypts them instead of also decoding to PCM.
-    let decode_mode = if crate::infrastructure::storage_fs::recording_codec_is_opus() {
-        DecodeMode::Decrypt
-    } else {
-        DecodeMode::Decode(DecodeConfig::default())
-    };
+    // Recordings keep the received Opus packets as-is, so the driver only
+    // decrypts them instead of also decoding to PCM.
+    let decode_mode = DecodeMode::Decrypt;
     let songbird_config = SongbirdConfig::default().decode_mode(decode_mode);
     let voice_manager = songbird::Songbird::serenity_from_config(songbird_config);
     // Bot-originated messages must never ping: voice channel names and other

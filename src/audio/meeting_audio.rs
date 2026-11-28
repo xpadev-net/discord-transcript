@@ -509,7 +509,7 @@ pub fn manifest_meeting_start_ms(chunks: &[AudioChunkManifestEntry]) -> u64 {
         .unwrap_or(0)
 }
 
-/// True for stored chunk files: WAV, or Ogg/Opus when `RECORDING_CODEC=opus`.
+/// True for stored chunk files: WAV, or Ogg/Opus.
 fn is_chunk_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())

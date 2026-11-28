@@ -358,15 +358,6 @@ pub struct StoredChunk<'a> {
     pub content_type: &'static str,
 }
 
-/// `RECORDING_CODEC=opus` keeps the Opus packets Discord sends as Ogg/Opus
-/// chunks instead of decoding them to WAV (default `wav`). Read once.
-pub fn recording_codec_is_opus() -> bool {
-    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("RECORDING_CODEC").is_ok_and(|raw| raw.trim().eq_ignore_ascii_case("opus"))
-    })
-}
-
 /// Chooses the on-disk form for chunk bytes: an Ogg stream (as built by the
 /// recorder in passthrough mode) is stored as `.opus`, anything else as WAV.
 pub fn encode_chunk_for_storage(bytes: &[u8]) -> StoredChunk<'_> {
