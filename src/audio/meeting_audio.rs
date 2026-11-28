@@ -692,17 +692,30 @@ pub fn read_opus_pcm(path: &Path) -> Result<(u32, Vec<u8>), String> {
     read_opus_pcm_uncached(path)
 }
 
-/// Like [`read_opus_pcm`] but keeps the last few decoded chunks so a
-/// windowed reader (the streaming mixdown) decodes each chunk once instead of
-/// once per window.
-pub fn read_opus_pcm_cached(path: &Path) -> Result<std::sync::Arc<Vec<u8>>, String> {
-    use std::cell::RefCell;
-    use std::sync::Arc;
-    const CAPACITY: usize = 8;
-    thread_local! {
-        static CACHE: RefCell<Vec<(PathBuf, Arc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+thread_local! {
+    static OPUS_DECODE_CACHE: std::cell::RefCell<Vec<(PathBuf, std::sync::Arc<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Upper bound on decoded PCM the per-thread cache may hold.
+const OPUS_DECODE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Drops the decode cache when a windowed read (one mixdown) ends, on every
+/// exit path including errors.
+pub struct OpusDecodeCacheGuard;
+
+impl Drop for OpusDecodeCacheGuard {
+    fn drop(&mut self) {
+        OPUS_DECODE_CACHE.with(|cache| cache.borrow_mut().clear());
     }
-    if let Some(hit) = CACHE.with(|cache| {
+}
+
+/// Like [`read_opus_pcm`] but keeps recently decoded chunks (bounded by
+/// [`OPUS_DECODE_CACHE_MAX_BYTES`]) so a windowed reader decodes each chunk
+/// once instead of once per window. Hold an [`OpusDecodeCacheGuard`] for the
+/// duration of the read so the memory is released afterwards.
+pub fn read_opus_pcm_cached(path: &Path) -> Result<std::sync::Arc<Vec<u8>>, String> {
+    use std::sync::Arc;
+    if let Some(hit) = OPUS_DECODE_CACHE.with(|cache| {
         cache
             .borrow()
             .iter()
@@ -713,12 +726,15 @@ pub fn read_opus_pcm_cached(path: &Path) -> Result<std::sync::Arc<Vec<u8>>, Stri
     }
     let (_, pcm) = read_opus_pcm_uncached(path)?;
     let pcm = Arc::new(pcm);
-    CACHE.with(|cache| {
+    OPUS_DECODE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= CAPACITY {
-            cache.remove(0);
+        let mut total: usize = cache.iter().map(|(_, pcm)| pcm.len()).sum();
+        while !cache.is_empty() && total + pcm.len() > OPUS_DECODE_CACHE_MAX_BYTES {
+            total -= cache.remove(0).1.len();
         }
-        cache.push((path.to_path_buf(), Arc::clone(&pcm)));
+        if pcm.len() <= OPUS_DECODE_CACHE_MAX_BYTES {
+            cache.push((path.to_path_buf(), Arc::clone(&pcm)));
+        }
     });
     Ok(pcm)
 }

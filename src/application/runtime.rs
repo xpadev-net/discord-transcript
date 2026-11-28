@@ -3567,6 +3567,7 @@ fn write_streaming_mixdown_wav(
         }
         (sample_rate, false)
     };
+    let _opus_cache = crate::audio::meeting_audio::OpusDecodeCacheGuard;
     let clusters = stream_mixdown_clusters(chunks, sample_rate);
     let planned_samples = clusters
         .iter()
