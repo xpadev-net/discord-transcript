@@ -115,6 +115,7 @@ fn recording_session_flushes_and_persists_wav_chunks() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 
@@ -169,6 +170,7 @@ fn recording_session_retries_failed_flush_chunks() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 
@@ -219,6 +221,7 @@ fn recording_session_rekeys_pending_failed_chunks_before_retry() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 
@@ -266,6 +269,7 @@ fn recording_session_increments_sequence_per_user() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     let first = session
@@ -278,6 +282,7 @@ fn recording_session_increments_sequence_per_user() {
         BufferedFrame {
             timestamp_ms: 7_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
     let second = session
@@ -313,6 +318,7 @@ fn recording_session_rekey_user_transfers_sequence_counter() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     let first = session
@@ -328,6 +334,7 @@ fn recording_session_rekey_user_transfers_sequence_counter() {
         BufferedFrame {
             timestamp_ms: 7_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -372,6 +379,7 @@ fn recording_session_rekey_user_keeps_higher_sequence() {
             BufferedFrame {
                 timestamp_ms: i * 6_000,
                 pcm_16le_bytes: vec![0, 0],
+                opus_packet: None,
             },
         );
         session
@@ -385,6 +393,7 @@ fn recording_session_rekey_user_keeps_higher_sequence() {
         BufferedFrame {
             timestamp_ms: 20_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
     session
@@ -397,6 +406,7 @@ fn recording_session_rekey_user_keeps_higher_sequence() {
         BufferedFrame {
             timestamp_ms: 30_000,
             pcm_16le_bytes: vec![2, 0],
+            opus_packet: None,
         },
     );
     session.rekey_user("ssrc:100", "12345");
@@ -442,6 +452,7 @@ fn recording_session_persists_ssrc_mapping_for_rekeyed_pending_failed_chunks() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 
@@ -489,6 +500,7 @@ fn recording_session_overwrites_ssrc_mapping_on_retry_snapshot() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
     let flushed = session.flush_all().expect("flush should succeed");

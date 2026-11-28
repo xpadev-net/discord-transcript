@@ -841,6 +841,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "discortp",
  "futures-util",
  "hkdf",
  "hmac 0.12.1",

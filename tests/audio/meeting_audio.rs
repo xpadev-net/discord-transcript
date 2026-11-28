@@ -172,10 +172,12 @@ fn build_wav_chunk_preserves_timestamp_gaps_as_silence() {
             BufferedFrame {
                 timestamp_ms: 1_000,
                 pcm_16le_bytes: first.clone(),
+                opus_packet: None,
             },
             BufferedFrame {
                 timestamp_ms: 1_030,
                 pcm_16le_bytes: second.clone(),
+                opus_packet: None,
             },
         ],
         1_000,
@@ -198,10 +200,12 @@ fn build_wav_chunk_does_not_insert_extra_silence_for_contiguous_frames() {
             BufferedFrame {
                 timestamp_ms: 1_000,
                 pcm_16le_bytes: first.clone(),
+                opus_packet: None,
             },
             BufferedFrame {
                 timestamp_ms: 1_010,
                 pcm_16le_bytes: second.clone(),
+                opus_packet: None,
             },
         ],
         1_000,
@@ -223,14 +227,17 @@ fn build_wav_chunk_keeps_overlapping_frames_without_dropping_pcm() {
             BufferedFrame {
                 timestamp_ms: 1_000,
                 pcm_16le_bytes: first.clone(),
+                opus_packet: None,
             },
             BufferedFrame {
                 timestamp_ms: 1_002,
                 pcm_16le_bytes: second.clone(),
+                opus_packet: None,
             },
             BufferedFrame {
                 timestamp_ms: 2_000,
                 pcm_16le_bytes: third.clone(),
+                opus_packet: None,
             },
         ],
         1_000,
@@ -255,10 +262,12 @@ fn build_wav_chunk_rejects_far_future_gap_before_allocating() {
             BufferedFrame {
                 timestamp_ms: 0,
                 pcm_16le_bytes: first,
+                opus_packet: None,
             },
             BufferedFrame {
                 timestamp_ms: gap_ms,
                 pcm_16le_bytes: second,
+                opus_packet: None,
             },
         ],
         48_000,

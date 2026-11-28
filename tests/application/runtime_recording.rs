@@ -38,6 +38,7 @@ fn ingest_voice_frames_into_session_persists_due_chunks() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 

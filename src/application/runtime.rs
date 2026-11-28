@@ -4075,8 +4075,14 @@ pub async fn run_bot(
         | GatewayIntents::GUILD_MODERATION
         | GatewayIntents::GUILD_MEMBERS
         | GatewayIntents::MESSAGE_CONTENT;
-    let songbird_config =
-        SongbirdConfig::default().decode_mode(DecodeMode::Decode(DecodeConfig::default()));
+    // `RECORDING_CODEC=opus` stores the received Opus packets as-is, so the
+    // driver only decrypts them instead of also decoding to PCM.
+    let decode_mode = if crate::infrastructure::storage_fs::recording_codec_is_opus() {
+        DecodeMode::Decrypt
+    } else {
+        DecodeMode::Decode(DecodeConfig::default())
+    };
+    let songbird_config = SongbirdConfig::default().decode_mode(decode_mode);
     let voice_manager = songbird::Songbird::serenity_from_config(songbird_config);
     // Bot-originated messages must never ping: voice channel names and other
     // user-controlled text can contain @everyone/@here/user/role mention
@@ -12612,6 +12618,7 @@ mod status_message_tests {
             BufferedFrame {
                 timestamp_ms: 1_000,
                 pcm_16le_bytes: vec![0, 0, 1, 0],
+                opus_packet: None,
             },
         );
         session

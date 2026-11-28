@@ -358,74 +358,27 @@ pub struct StoredChunk<'a> {
     pub content_type: &'static str,
 }
 
-/// `RECORDING_CODEC=opus` stores chunks as Ogg/Opus instead of WAV (default
-/// `wav`). Read once at first use.
-fn recording_codec_is_opus() -> bool {
+/// `RECORDING_CODEC=opus` keeps the Opus packets Discord sends as Ogg/Opus
+/// chunks instead of decoding them to WAV (default `wav`). Read once.
+pub fn recording_codec_is_opus() -> bool {
     static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
         std::env::var("RECORDING_CODEC").is_ok_and(|raw| raw.trim().eq_ignore_ascii_case("opus"))
     })
 }
 
-/// `RECORDING_OPUS_BITRATE` in bits/second for mono speech (default 32000).
-fn recording_opus_bitrate() -> i32 {
-    static VALUE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("RECORDING_OPUS_BITRATE")
-            .ok()
-            .and_then(|raw| raw.trim().parse::<i32>().ok())
-            .filter(|bitrate| (6_000..=128_000).contains(bitrate))
-            .unwrap_or(32_000)
-    })
-}
-
-/// Encodes a canonical 44-byte-header mono 48 kHz PCM WAV chunk to Ogg/Opus.
-/// Returns `None` when the input is not such a WAV or encoding fails, so the
-/// caller can keep the WAV.
-fn wav_chunk_to_opus(wav: &[u8], bitrate: i32) -> Option<Vec<u8>> {
-    use opus2::{Application, Bitrate, Channels, Encoder};
-    if wav.len() <= 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
-        return None;
-    }
-    let channels = u16::from_le_bytes([wav[22], wav[23]]);
-    let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
-    let bits = u16::from_le_bytes([wav[34], wav[35]]);
-    if channels != 1 || bits != 16 || sample_rate != crate::audio::opus_chunk::OPUS_SAMPLE_RATE {
-        return None;
-    }
-    let pcm = &wav[44..];
-    let mut samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
-    if samples.is_empty() {
-        return None;
-    }
-    let frame = crate::audio::opus_chunk::OPUS_FRAME_SAMPLES as usize;
-    let padded = samples.len().div_ceil(frame) * frame;
-    samples.resize(padded, 0);
-    let mut encoder = Encoder::new(sample_rate, Channels::Mono, Application::Voip).ok()?;
-    encoder.set_bitrate(Bitrate::Bits(bitrate)).ok()?;
-    let mut packets = Vec::with_capacity(samples.len() / frame);
-    for frame_samples in samples.chunks_exact(frame) {
-        packets.push(Some(encoder.encode_vec(frame_samples, 1_275).ok()?));
-    }
-    crate::audio::opus_chunk::build_opus_chunk(&packets, 1).ok()
-}
-
-/// Applies the configured recording codec to a WAV chunk.
-pub fn encode_chunk_for_storage(wav: &[u8]) -> StoredChunk<'_> {
-    if recording_codec_is_opus()
-        && let Some(opus) = wav_chunk_to_opus(wav, recording_opus_bitrate())
-    {
+/// Chooses the on-disk form for chunk bytes: an Ogg stream (as built by the
+/// recorder in passthrough mode) is stored as `.opus`, anything else as WAV.
+pub fn encode_chunk_for_storage(bytes: &[u8]) -> StoredChunk<'_> {
+    if bytes.starts_with(b"OggS") {
         return StoredChunk {
-            bytes: std::borrow::Cow::Owned(opus),
+            bytes: std::borrow::Cow::Borrowed(bytes),
             extension: "opus",
             content_type: "audio/ogg",
         };
     }
     StoredChunk {
-        bytes: std::borrow::Cow::Borrowed(wav),
+        bytes: std::borrow::Cow::Borrowed(bytes),
         extension: "wav",
         content_type: "audio/wav",
     }
@@ -454,47 +407,22 @@ mod disk_guard_tests {
 mod opus_encode_tests {
     use super::*;
 
-    fn tone_wav(samples: usize) -> Vec<u8> {
-        let pcm: Vec<u8> = (0..samples)
-            .flat_map(|n| {
-                let t = n as f32 / 48_000.0;
-                (((t * 440.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16).to_le_bytes()
-            })
-            .collect();
-        crate::audio::build_wav_bytes_raw(&pcm, 48_000, 1, 16).unwrap()
-    }
-
     #[test]
-    fn wav_chunk_encodes_to_much_smaller_opus_with_same_length() {
-        let wav = tone_wav(48_000 * 2 + 100);
-        let opus = wav_chunk_to_opus(&wav, 32_000).expect("encodes");
-        assert!(
-            opus.len() * 8 < wav.len(),
-            "{} vs {}",
-            opus.len(),
-            wav.len()
+    fn ogg_bytes_are_stored_as_opus_and_everything_else_as_wav() {
+        let frames = vec![Some(crate::audio::opus_chunk::OPUS_SILENCE_FRAME.to_vec()); 3];
+        let ogg = crate::audio::opus_chunk::build_opus_chunk(&frames, 2).unwrap();
+        let stored = encode_chunk_for_storage(&ogg);
+        assert_eq!(
+            (stored.extension, stored.content_type),
+            ("opus", "audio/ogg")
         );
-        let (rate, pcm) = crate::audio::opus_chunk::decode_opus_chunk(&opus, usize::MAX).unwrap();
-        assert_eq!(rate, 48_000);
-        // padded to a whole 20 ms frame
-        assert_eq!(pcm.len(), (48_000 * 2 + 960) * 2);
-    }
-
-    #[test]
-    fn non_wav_or_other_rates_stay_unencoded() {
-        assert!(wav_chunk_to_opus(b"wav-data", 32_000).is_none());
-        let wav = crate::audio::build_wav_bytes_raw(&[0u8; 3200], 16_000, 1, 16).unwrap();
-        assert!(wav_chunk_to_opus(&wav, 32_000).is_none());
-    }
-
-    #[test]
-    fn default_codec_keeps_wav() {
-        if std::env::var_os("RECORDING_CODEC").is_some() {
-            return; // the process-wide codec was overridden for this run
-        }
-        let wav = tone_wav(960);
+        let wav = crate::audio::build_wav_bytes_raw(&[0u8; 960], 48_000, 1, 16).unwrap();
         let stored = encode_chunk_for_storage(&wav);
+        assert_eq!(
+            (stored.extension, stored.content_type),
+            ("wav", "audio/wav")
+        );
+        let stored = encode_chunk_for_storage(b"wav-data");
         assert_eq!(stored.extension, "wav");
-        assert_eq!(stored.content_type, "audio/wav");
     }
 }

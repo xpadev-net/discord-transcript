@@ -70,6 +70,7 @@ fn meeting_flow_runs_recovery_recording_summary_and_retention() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 

@@ -33,6 +33,7 @@ fn receiver_state_flushes_by_chunk_duration() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![1, 2, 3],
+            opus_packet: None,
         },
     );
     assert!(

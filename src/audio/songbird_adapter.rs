@@ -77,26 +77,56 @@ pub fn adapt_voice_tick(
 ) -> AdaptedVoiceFrames {
     let mut per_user = HashMap::new();
     for (ssrc, voice) in &tick.speaking {
-        let Some(decoded) = &voice.decoded_voice else {
-            continue;
+        let user_id = || {
+            tracker
+                .resolve_user(*ssrc)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| SsrcTracker::fallback_key(*ssrc))
         };
-        if decoded.is_empty() {
-            continue;
+        if let Some(decoded) = &voice.decoded_voice {
+            if decoded.is_empty() {
+                continue;
+            }
+            let mono = stereo_to_mono(decoded);
+            per_user.insert(
+                user_id(),
+                BufferedFrame {
+                    timestamp_ms: now_ms,
+                    pcm_16le_bytes: i16_slice_to_le_bytes(&mono),
+                    opus_packet: None,
+                },
+            );
+        } else if let Some(packet) = voice.packet.as_ref().and_then(opus_payload) {
+            // Passthrough (`DecodeMode::Decrypt`): keep the Opus packet as-is.
+            per_user.insert(
+                user_id(),
+                BufferedFrame {
+                    timestamp_ms: now_ms,
+                    pcm_16le_bytes: Vec::new(),
+                    opus_packet: Some(packet),
+                },
+            );
         }
-        let user_id = tracker
-            .resolve_user(*ssrc)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| SsrcTracker::fallback_key(*ssrc));
-        let mono = stereo_to_mono(decoded);
-        per_user.insert(
-            user_id,
-            BufferedFrame {
-                timestamp_ms: now_ms,
-                pcm_16le_bytes: i16_slice_to_le_bytes(&mono),
-            },
-        );
     }
     AdaptedVoiceFrames { per_user }
+}
+
+/// The Opus payload of a decrypted voice packet: the RTP payload without
+/// Discord's crypto prefix/suffix and without the RTP extension block.
+fn opus_payload(data: &songbird::events::context_data::RtpData) -> Option<Vec<u8>> {
+    use discortp::rtp::RtpExtensionPacket;
+    use discortp::{Packet, PacketSize};
+    let rtp = data.rtp();
+    let payload = rtp.payload();
+    let end = payload.len().checked_sub(data.payload_end_pad)?;
+    let body = payload.get(data.payload_offset..end)?;
+    let start = if rtp.get_extension() != 0 {
+        RtpExtensionPacket::new(body)?.packet_size()
+    } else {
+        0
+    };
+    let packet = body.get(start..)?;
+    (!packet.is_empty()).then(|| packet.to_vec())
 }
 
 fn stereo_to_mono(stereo: &[i16]) -> Vec<i16> {

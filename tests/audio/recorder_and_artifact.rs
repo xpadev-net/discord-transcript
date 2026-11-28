@@ -25,6 +25,7 @@ fn recorder_engine_flushes_wav_chunk_when_due() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0, 1, 0],
+            opus_packet: None,
         },
     );
 
@@ -76,6 +77,7 @@ fn receiver_state_rekey_user_moves_frames() {
         BufferedFrame {
             timestamp_ms: 10,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
     state.track_frame(
@@ -83,6 +85,7 @@ fn receiver_state_rekey_user_moves_frames() {
         BufferedFrame {
             timestamp_ms: 30,
             pcm_16le_bytes: vec![2, 0],
+            opus_packet: None,
         },
     );
 
@@ -105,6 +108,7 @@ fn receiver_state_rekey_user_merges_with_existing() {
         BufferedFrame {
             timestamp_ms: 5,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     // Frames under the SSRC fallback
@@ -113,6 +117,7 @@ fn receiver_state_rekey_user_merges_with_existing() {
         BufferedFrame {
             timestamp_ms: 10,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -143,6 +148,7 @@ fn receiver_state_drops_oversized_frames() {
         BufferedFrame {
             timestamp_ms: 10,
             pcm_16le_bytes: vec![0; MAX_RECEIVER_FRAME_BYTES + 1],
+            opus_packet: None,
         },
     );
 
@@ -158,6 +164,7 @@ fn receiver_state_drops_timestamp_overflow_without_reserving_user_slots() {
             BufferedFrame {
                 timestamp_ms: u64::MAX,
                 pcm_16le_bytes: vec![0; 96_000],
+                opus_packet: None,
             },
         );
     }
@@ -167,6 +174,7 @@ fn receiver_state_drops_timestamp_overflow_without_reserving_user_slots() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -184,6 +192,7 @@ fn receiver_state_drops_frames_after_user_limit() {
             BufferedFrame {
                 timestamp_ms: user_index as u64,
                 pcm_16le_bytes: vec![0, 0],
+                opus_packet: None,
             },
         );
     }
@@ -203,6 +212,7 @@ fn receiver_state_frees_user_slots_after_flush() {
             BufferedFrame {
                 timestamp_ms: user_index as u64,
                 pcm_16le_bytes: vec![0, 0],
+                opus_packet: None,
             },
         );
     }
@@ -214,6 +224,7 @@ fn receiver_state_frees_user_slots_after_flush() {
         BufferedFrame {
             timestamp_ms: 10_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -231,6 +242,7 @@ fn receiver_state_drops_frames_that_would_exceed_assembled_span() {
         BufferedFrame {
             timestamp_ms: 0,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     state.track_frame(
@@ -238,6 +250,7 @@ fn receiver_state_drops_frames_that_would_exceed_assembled_span() {
         BufferedFrame {
             timestamp_ms: max_span_ms + 1_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -256,6 +269,7 @@ fn receiver_state_rekey_trims_merged_buffer_to_span_limit() {
         BufferedFrame {
             timestamp_ms: 0,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     state.track_frame(
@@ -263,6 +277,7 @@ fn receiver_state_rekey_trims_merged_buffer_to_span_limit() {
         BufferedFrame {
             timestamp_ms: max_span_ms + 1_000,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -287,6 +302,7 @@ fn receiver_state_rekey_preserves_arrival_time_flush_metadata() {
         BufferedFrame {
             timestamp_ms: 1_000,
             pcm_16le_bytes: vec![0, 0],
+            opus_packet: None,
         },
     );
     std::thread::sleep(Duration::from_millis(20));
@@ -295,6 +311,7 @@ fn receiver_state_rekey_preserves_arrival_time_flush_metadata() {
         BufferedFrame {
             timestamp_ms: 500,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
@@ -314,6 +331,7 @@ fn receiver_state_rekey_trims_merged_buffer_to_frame_limit() {
             BufferedFrame {
                 timestamp_ms: frame_index as u64,
                 pcm_16le_bytes: vec![0, 0],
+                opus_packet: None,
             },
         );
     }
@@ -322,6 +340,7 @@ fn receiver_state_rekey_trims_merged_buffer_to_frame_limit() {
         BufferedFrame {
             timestamp_ms: (MAX_RECEIVER_BUFFERED_FRAMES_PER_USER + 1) as u64,
             pcm_16le_bytes: vec![1, 0],
+            opus_packet: None,
         },
     );
 
